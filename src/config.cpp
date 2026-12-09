@@ -38,6 +38,12 @@ SemaphoreHandle_t configLock = xSemaphoreCreateMutex();
 #ifndef AUTH_PASSWORD
 #define AUTH_PASSWORD "" // authentication off
 #endif
+#ifndef LORAWAN_LINK_CHECK_EVERY
+#define LORAWAN_LINK_CHECK_EVERY 10
+#endif
+#ifndef LORAWAN_LINK_CHECK_MAX_FAILURES
+#define LORAWAN_LINK_CHECK_MAX_FAILURES 3
+#endif
 #ifndef LORAWAN_JOIN_EUI
 #define LORAWAN_JOIN_EUI 0
 #endif
@@ -107,6 +113,8 @@ void loadConfig()
     nodeConfig.staPassword = WIFI_STA_PASSWORD;
     nodeConfig.hostname = WIFI_HOSTNAME;
     nodeConfig.apChannel = WIFI_AP_CHANNEL;
+    nodeConfig.linkCheckEvery = LORAWAN_LINK_CHECK_EVERY;
+    nodeConfig.linkCheckMaxFail = LORAWAN_LINK_CHECK_MAX_FAILURES;
     nodeConfig.mqttPrefix = MQTT_PREFIX;
     nodeConfig.statusIntervalS = MQTT_STATUS_INTERVAL_SECONDS;
     nodeConfig.authUser = AUTH_USER;
@@ -156,6 +164,10 @@ void loadConfig()
         nodeConfig.uplinkIntervalS = p.getULong("interval");
     if (p.isKey("adr"))
         nodeConfig.adr = p.getBool("adr");
+    if (p.isKey("lc_every"))
+        nodeConfig.linkCheckEvery = p.getUShort("lc_every");
+    if (p.isKey("lc_maxfail"))
+        nodeConfig.linkCheckMaxFail = p.getUChar("lc_maxfail");
     if (p.isKey("ap_chan"))
         nodeConfig.apChannel = p.getUChar("ap_chan");
     if (p.isKey("mqtt_pfx"))
@@ -187,6 +199,8 @@ void configToJson(JsonObject out)
     lora["version"] = nodeConfig.hasNwkKey ? "1.1" : "1.0.x";
     lora["uplinkInterval"] = nodeConfig.uplinkIntervalS;
     lora["adr"] = nodeConfig.adr;
+    lora["linkCheckEvery"] = nodeConfig.linkCheckEvery;
+    lora["linkCheckMaxFailures"] = nodeConfig.linkCheckMaxFail;
 
     JsonObject mqtt = out.createNestedObject("mqtt");
     mqtt["prefix"] = nodeConfig.mqttPrefix;
@@ -367,6 +381,20 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
         }
         if (lora.containsKey("adr"))
             next.adr = lora["adr"] | true;
+        if (lora.containsKey("linkCheckEvery"))
+        {
+            int v = lora["linkCheckEvery"] | -1;
+            if (v < 0 || v > 1000)
+                return error = "lora.linkCheckEvery: 0 (off) - 1000 uplinks", false;
+            next.linkCheckEvery = v;
+        }
+        if (lora.containsKey("linkCheckMaxFailures"))
+        {
+            int v = lora["linkCheckMaxFailures"] | 0;
+            if (v < 1 || v > 20)
+                return error = "lora.linkCheckMaxFailures: 1-20", false;
+            next.linkCheckMaxFail = v;
+        }
     }
 
     Preferences p;
@@ -387,6 +415,8 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
         p.remove("nwk_key");
     p.putULong("interval", next.uplinkIntervalS);
     p.putBool("adr", next.adr);
+    p.putUShort("lc_every", next.linkCheckEvery);
+    p.putUChar("lc_maxfail", next.linkCheckMaxFail);
     p.putUChar("ap_chan", next.apChannel);
     p.putString("mqtt_pfx", next.mqttPrefix);
     p.putULong("status_int", next.statusIntervalS);

@@ -303,7 +303,16 @@ static void sendUplink(linkMessage *msg)
     LoRaWANEvent_t evUp, evDown;
     evDown.fPort = 0;
 
-    Serial.printf("[LoRaWAN] uplink fPort %u, %u bytes\n", msg->fport, msg->length);
+    // Link check (and network time while the clock is not set) piggybacks on this uplink.
+    LoraStats before = getLoraStats();
+    bool linkCheck = nodeConfig.linkCheckEvery && before.uplinksSinceCheck + 1 >= nodeConfig.linkCheckEvery;
+    bool timeReq = linkCheck && !deviceTimeValid();
+    if (linkCheck)
+        node->sendMacCommandReq(RADIOLIB_LORAWAN_MAC_LINK_CHECK);
+    if (timeReq)
+        node->sendMacCommandReq(RADIOLIB_LORAWAN_MAC_DEVICE_TIME);
+
+    Serial.printf("[LoRaWAN] uplink fPort %u, %u bytes%s\n", msg->fport, msg->length, linkCheck ? " + LinkCheckReq" : "");
     setTxIndicatorsOn(true);
     int16_t state = node->sendReceive(msg->data, msg->length, msg->fport, down, &downLen, false, &evUp, &evDown);
     setTxIndicatorsOn(false);
@@ -330,6 +339,58 @@ static void sendUplink(linkMessage *msg)
     taskEXIT_CRITICAL(&statsMux);
 
     reportUplink(msg);
+
+    if (linkCheck)
+    {
+        uint8_t margin = 0, gateways = 0;
+        bool answered = state > 0 && node->getMacLinkCheckAns(&margin, &gateways) == RADIOLIB_ERR_NONE;
+        LoraStats s = getLoraStats();
+        s.uplinksSinceCheck = 0;
+        if (answered)
+        {
+            s.linkFailures = 0;
+            s.linkMargin = margin;
+            s.linkGateways = gateways;
+            s.linkCheckMs = millis();
+            s.linkCheckTime = deviceTimeOrZero();
+            Serial.printf("[LoRaWAN] link check: margin %u dB, %u gateway(s)\n", margin, gateways);
+        }
+        else
+            s.linkFailures++;
+        taskENTER_CRITICAL(&statsMux);
+        stats = s;
+        taskEXIT_CRITICAL(&statsMux);
+        if (answered)
+            publishLoraEvent("link_check_ok", margin);
+        else
+        {
+            publishLoraEvent("link_check_failed", s.linkFailures);
+            if (s.linkFailures >= nodeConfig.linkCheckMaxFail)
+            {
+                Serial.printf("[LoRaWAN] %u link checks unanswered: rejoining\n", s.linkFailures);
+                publishLoraEvent("link_lost", s.linkFailures);
+                rejoinRequested = true;
+            }
+        }
+    }
+    else
+    {
+        taskENTER_CRITICAL(&statsMux);
+        stats.uplinksSinceCheck++;
+        taskEXIT_CRITICAL(&statsMux);
+    }
+
+    if (timeReq && state > 0)
+    {
+        uint32_t unix = 0;
+        uint16_t ms = 0;
+        if (node->getMacDeviceTimeAns(&unix, &ms, true) == RADIOLIB_ERR_NONE && unix > 1609459200UL)
+        {
+            setTime(unix);
+            Serial.printf("[LoRaWAN] clock set from network (DeviceTimeAns): %lu UTC\n", (unsigned long)unix);
+            publishLoraEvent("time_from_network", 0);
+        }
+    }
 
     if (state > 0) // downlink received in Rx window `state`
     {
@@ -407,6 +468,10 @@ void radioLibTask(void *parameter)
             if (store.isKey("session"))
                 store.remove("session");
             joined = false;
+            taskENTER_CRITICAL(&statsMux);
+            stats.linkFailures = 0;
+            stats.uplinksSinceCheck = 0;
+            taskEXIT_CRITICAL(&statsMux);
             sessionRestorePending = false;
             attempt = 0;
             updateStats(RADIOLIB_ERR_NONE);

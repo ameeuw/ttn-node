@@ -141,7 +141,7 @@ window.app = () => ({
       const c = this.config;
       this.form = {
         wifi: { apSsid: c.wifi.apSsid, apPassword: "", apOpen: false, apChannel: c.wifi.apChannel, staSsid: c.wifi.staSsid, staPassword: "", hostname: c.wifi.hostname },
-        lora: { joinEui: c.lora.joinEui, devEui: c.lora.devEui, appKey: "", nwkKey: "", version: c.lora.version, uplinkInterval: c.lora.uplinkInterval, adr: c.lora.adr },
+        lora: { joinEui: c.lora.joinEui, devEui: c.lora.devEui, appKey: "", nwkKey: "", version: c.lora.version, uplinkInterval: c.lora.uplinkInterval, adr: c.lora.adr, linkCheckEvery: c.lora.linkCheckEvery, linkCheckMaxFailures: c.lora.linkCheckMaxFailures },
         mqtt: { prefix: c.mqtt.prefix, statusInterval: c.mqtt.statusInterval },
         auth: { user: c.auth.user, password: "", password2: "", disable: false },
       };
@@ -187,7 +187,7 @@ window.app = () => ({
       if (!f.disable && !f.password && !this.config.auth.enabled) return this.notify("Enter a password to enable authentication", true);
       body.auth = f.disable ? { disable: true } : { user: f.user, password: f.password };
     } else {
-      body.lora = { joinEui: f.joinEui, devEui: f.devEui, appKey: f.appKey, uplinkInterval: f.uplinkInterval, adr: f.adr };
+      body.lora = { joinEui: f.joinEui, devEui: f.devEui, appKey: f.appKey, uplinkInterval: f.uplinkInterval, adr: f.adr, linkCheckEvery: f.linkCheckEvery, linkCheckMaxFailures: f.linkCheckMaxFailures };
       if (f.version === "1.1") body.lora.nwkKey = f.nwkKey;
       else body.lora.clearNwkKey = true;
       if (f.version === "1.1" && !f.nwkKey && !this.config.lora.nwkKeySet) return this.notify("NwkKey is required for LoRaWAN 1.1", true);
@@ -209,6 +209,13 @@ window.app = () => ({
 
   // ---- view helpers ----
   statusName: (s) => STATUS[s] || "",
+  // Event log detail: most events carry a RadioLib status code, link-check events a number.
+  eventDetail(e) {
+    if (e.event === "link_check_ok") return `margin ${e.state} dB`;
+    if (e.event === "link_check_failed" || e.event === "link_lost") return `${e.state} unanswered in a row`;
+    if (e.event === "time_from_network" || e.event === "rejoin_requested") return "";
+    return `${e.state} ${STATUS[e.state] || ""}`;
+  },
   hex: (bytes) => (bytes || []).map((b) => b.toString(16).padStart(2, "0")).join(" "),
   // Relative time from a device uptimeMs stamp (works without a set clock).
   ago(ms) {
@@ -263,7 +270,11 @@ window.app = () => ({
       { label: "Queues", value: `↑ ${l.queue.uplink}  ↓ ${l.queue.downlink}`, hint: `uplink interval ${this.config.lora?.uplinkInterval ?? "-"} s` },
       { label: "Last status", value: `${l.lastState}`, hint: STATUS[l.lastState] || "" },
       { label: "Activation", value: this.config.lora?.version ? `OTAA ${this.config.lora.version}` : "-", hint: this.config.lora ? `DevEUI ${this.config.lora.devEui}` : "" },
-      { label: "ADR", value: this.config.lora?.adr ? "on" : "off", hint: "" },
+      {
+        label: "Link check",
+        value: !l.linkCheck.every ? "off" : l.linkCheck.last ? `${l.linkCheck.last.margin} dB, ${l.linkCheck.last.gateways} GW` : "no answer yet",
+        hint: !l.linkCheck.every ? "" : `${l.linkCheck.failures ? `${l.linkCheck.failures} unanswered, ` : ""}every ${l.linkCheck.every} uplinks${l.linkCheck.last ? `, ${this.ago(l.linkCheck.last.uptimeMs)}` : ""}`,
+      },
     ];
   },
   systemCards() {

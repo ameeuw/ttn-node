@@ -123,6 +123,13 @@ struct LoraStats
     time_t lastUplinkTime;     // UTC, 0 = unknown
     uint32_t lastDownlinkMs;   // millis() of the last downlink, 0 = none
     time_t lastDownlinkTime;   // UTC, 0 = unknown
+    // Link check (LinkCheckReq/Ans): last answer and unanswered checks in a row
+    uint32_t linkCheckMs;      // millis() of the last answer, 0 = none yet
+    time_t linkCheckTime;      // UTC of the last answer, 0 = unknown
+    uint8_t linkMargin;        // dB above the demodulation floor at the best gateway
+    uint8_t linkGateways;      // number of gateways that received the check
+    uint8_t linkFailures;      // unanswered checks in a row
+    uint16_t uplinksSinceCheck;
 };
 
 extern volatile bool joined;

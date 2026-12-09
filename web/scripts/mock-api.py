@@ -4,9 +4,9 @@ import http.server, json, os, sys
 BUILD = sys.argv[1]
 now = 1796840000
 gps = {"present": True, "fix": True, "position": {"lat": 52.52, "lng": 13.405, "altM": 34.0, "speedKmh": 0.4, "courseDeg": 12, "uptimeMs": 99000, "time": now}, "satellites": 9, "hdop": 1.1, "clockSynced": True, "nmea": {"chars": 123456, "sentencesWithFix": 900, "failedChecksums": 0}}
-lora = {"running": True, "joined": True, "devAddr": "260B830E", "dataRate": 5, "fCnt": {"up": 3, "down": 1}, "joinAttempts": 1, "lastState": 0, "lastUplink": {"uptimeMs": 90000, "time": now - 10}, "lastDownlink": None, "queue": {"uplink": 0, "downlink": 0}, "events": []}
+lora = {"running": True, "joined": True, "devAddr": "260B830E", "dataRate": 5, "fCnt": {"up": 3, "down": 1}, "joinAttempts": 1, "lastState": 0, "lastUplink": {"uptimeMs": 90000, "time": now - 10}, "lastDownlink": None, "linkCheck": {"every": 10, "failures": 0, "uplinksSinceCheck": 3, "last": {"margin": 12, "gateways": 2, "uptimeMs": 95000, "time": now - 5}}, "queue": {"uplink": 0, "downlink": 0}, "events": []}
 API = {"/api/status/gps": {"time": now, "uptimeMs": 100000, "gps": gps}, "/api/status/lora": {"time": now, "uptimeMs": 100000, "lora": lora},
-       "/api/config": {"wifi": {"apSsid": "LUDWIG", "apPasswordSet": False, "apChannel": 6, "staSsid": "", "staPasswordSet": False, "hostname": "mock"}, "lora": {"joinEui": "0"*16, "devEui": "0"*16, "appKeySet": True, "nwkKeySet": False, "version": "1.0.x", "uplinkInterval": 60, "adr": True}, "mqtt": {"prefix": "ludwig", "statusInterval": 30}, "auth": {"enabled": False, "user": "admin"}},
+       "/api/config": {"wifi": {"apSsid": "LUDWIG", "apPasswordSet": False, "apChannel": 6, "staSsid": "", "staPasswordSet": False, "hostname": "mock"}, "lora": {"joinEui": "0"*16, "devEui": "0"*16, "appKeySet": True, "nwkKeySet": False, "version": "1.0.x", "uplinkInterval": 60, "adr": True, "linkCheckEvery": 10, "linkCheckMaxFailures": 3}, "mqtt": {"prefix": "ludwig", "statusInterval": 30}, "auth": {"enabled": False, "user": "admin"}},
        "/api/lora/uplinks": {"time": now, "uptimeMs": 100000, "items": []}, "/api/lora/downlinks": {"time": now, "uptimeMs": 100000, "items": []}}
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass

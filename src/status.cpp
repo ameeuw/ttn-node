@@ -78,6 +78,21 @@ void loraStatusJson(JsonObject out)
     else
         out["lastDownlink"] = nullptr;
 
+    JsonObject lc = out.createNestedObject("linkCheck");
+    lc["every"] = nodeConfig.linkCheckEvery; // 0 = off
+    lc["failures"] = st.linkFailures;
+    lc["uplinksSinceCheck"] = st.uplinksSinceCheck;
+    if (st.linkCheckMs)
+    {
+        JsonObject last = lc.createNestedObject("last");
+        last["margin"] = st.linkMargin;
+        last["gateways"] = st.linkGateways;
+        last["uptimeMs"] = st.linkCheckMs;
+        addTime(last, "time", st.linkCheckTime);
+    }
+    else
+        lc["last"] = nullptr;
+
     JsonObject queue = out.createNestedObject("queue");
     queue["uplink"] = uxQueueMessagesWaiting(uplinkQueue);
     queue["downlink"] = uxQueueMessagesWaiting(downlinkQueue);
