@@ -48,13 +48,18 @@ const duration = (ms) => {
 };
 
 window.app = () => ({
-  tabs: [
+  allTabs: [
     { id: "lora", label: "LoRaWAN" },
+    { id: "gps", label: "GPS" },
     { id: "system", label: "System" },
     { id: "settings", label: "Settings" },
   ],
-  // #lora / #system / #settings in the URL select the tab (bookmarkable, survives reload)
-  tab: ["lora", "system", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "lora",
+  hasGps: false, // board reports a GPS section
+  get tabs() {
+    return this.allTabs.filter((t) => t.id !== "gps" || this.hasGps);
+  },
+  // #lora / #gps / #system / #settings in the URL select the tab (bookmarkable, survives reload)
+  tab: ["lora", "gps", "system", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "lora",
   dark: localStorage.getItem("dark") !== "false",
   online: true,
   busy: false,
@@ -73,12 +78,14 @@ window.app = () => ({
   form: { wifi: {}, lora: {}, mqtt: {}, auth: {} },
   rebootRequired: false,
   uplink: { fPort: 1, hex: "01" },
+  gps: null,
+  map: null, // lazily loaded europe-map.js module
 
   init() {
     this.$watch("tab", (v) => history.replaceState(null, "", `#${v}`));
     window.addEventListener("hashchange", () => {
       const t = location.hash.slice(1);
-      if (this.tabs.some((x) => x.id === t)) this.tab = t;
+      if (this.allTabs.some((x) => x.id === t)) this.tab = t;
     });
     this.$watch("dark", (v) => localStorage.setItem("dark", v));
     this.loadConfig();
@@ -105,6 +112,14 @@ window.app = () => ({
         this.uptimeMs = s.uptimeMs;
         this.deviceTime = s.time;
         this.lora = s.lora;
+      }
+      if (this.tab === "gps" || !this.gpsChecked) {
+        const g = await api("/api/status/gps");
+        this.gps = g.gps;
+        this.hasGps = g.gps !== null;
+        this.gpsChecked = true;
+        if (this.tab === "gps" && !this.hasGps) this.tab = "lora";
+        if (this.tab === "gps" && !this.map) this.map = await import(/* webpackChunkName: "europe-map" */ "./europe-map");
       }
       if (this.tab === "lora") {
         this.uplinks = (await api("/api/lora/uplinks")).items;
@@ -208,6 +223,31 @@ window.app = () => ({
       return "";
     }
   },
+  // ---- GPS ----
+  gpsPoint() {
+    const p = this.gps?.position;
+    if (!p || !this.map) return null;
+    const [x, y] = this.map.projectEurope(p.lng, p.lat);
+    const e = this.map.EUROPE;
+    return { x, y, inside: x >= 0 && y >= 0 && x <= e.width && y <= e.height };
+  },
+  osmLink() {
+    const p = this.gps?.position;
+    return p ? `https://www.openstreetmap.org/?mlat=${p.lat}&mlon=${p.lng}#map=15/${p.lat}/${p.lng}` : "#";
+  },
+  gpsCards() {
+    const g = this.gps;
+    if (!g) return [];
+    const p = g.position;
+    const fmt = (v, unit, d = 0) => (v === null || v === undefined ? "-" : `${v.toFixed(d)} ${unit}`);
+    return [
+      { label: "Fix", value: g.fix ? "yes" : g.present ? "searching" : "no receiver data", hint: `${g.satellites} satellites${g.hdop !== null ? `, HDOP ${g.hdop.toFixed(1)}` : ""}` },
+      { label: "Position", value: p ? `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}` : "-", hint: p ? (g.fix ? "current" : `last known, ${this.ago(p.uptimeMs)}`) : "never had a fix" },
+      { label: "Altitude / speed", value: p ? fmt(p.altM, "m") : "-", hint: p ? `${fmt(p.speedKmh, "km/h", 1)}${p.courseDeg !== null ? `, ${p.courseDeg.toFixed(0)}°` : ""}` : "" },
+      { label: "Clock", value: g.clockSynced ? "from GPS" : "not from GPS", hint: `NMEA: ${g.nmea.chars} chars, ${g.nmea.failedChecksums} checksum errors` },
+    ];
+  },
+
   loraCards() {
     const l = this.lora;
     if (!l.fCnt) return [];

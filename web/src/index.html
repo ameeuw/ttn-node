@@ -125,6 +125,39 @@
         </div>
       </section>
 
+      <!-- ================= GPS ================= -->
+      <section x-show="tab === 'gps'" class="space-y-4">
+        <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <template x-for="c in gpsCards()" :key="c.label">
+            <div class="card">
+              <div class="label" x-text="c.label"></div>
+              <div class="value" x-text="c.value"></div>
+              <div class="hint" x-text="c.hint"></div>
+            </div>
+          </template>
+        </div>
+        <div class="card">
+          <div class="mb-2 flex flex-wrap items-baseline gap-3">
+            <h2 class="mb-0">Position</h2>
+            <a x-show="gps?.position" class="text-xs text-blue-600 hover:underline dark:text-blue-400" :href="osmLink()" target="_blank" rel="noopener">open in OpenStreetMap</a>
+            <span class="hint" x-show="gps?.position && gpsPoint() && !gpsPoint().inside">position is outside the map area</span>
+            <span class="hint" x-show="!gps?.position">no position yet: the receiver needs a clear view of the sky (a cold start can take several minutes)</span>
+          </div>
+          <template x-if="map">
+            <!-- viewBox set via JS: the HTML parser lowercases a bound :viewBox attribute, which SVG ignores -->
+            <svg x-effect="$el.setAttribute('viewBox', `0 0 ${map.EUROPE.width} ${map.EUROPE.height}`)" class="mx-auto block max-h-[70vh] w-full max-w-3xl rounded bg-sky-100 dark:bg-slate-900">
+              <path :d="map.EUROPE_PATH" class="fill-white stroke-slate-400 dark:fill-slate-700 dark:stroke-slate-500" stroke-width="0.4" stroke-linejoin="round" />
+              <!-- no <template> inside <svg>: Alpine would create the circles outside the SVG namespace -->
+              <g x-show="gpsPoint()?.inside">
+                <circle :cx="gpsPoint()?.x || 0" :cy="gpsPoint()?.y || 0" r="9" :class="gps?.fix ? 'fill-blue-500/30 animate-ping' : 'fill-slate-500/20'" style="transform-box: fill-box; transform-origin: center" />
+                <circle :cx="gpsPoint()?.x || 0" :cy="gpsPoint()?.y || 0" r="4" :class="gps?.fix ? 'fill-blue-600' : 'fill-slate-500'" class="stroke-white" stroke-width="1.2" />
+              </g>
+            </svg>
+          </template>
+          <p class="hint mt-2">Map: Natural Earth (public domain). The device has no internet access on its own access point, so the map is built in.</p>
+        </div>
+      </section>
+
       <!-- ================= System ================= -->
       <section x-show="tab === 'system'" class="space-y-4">
         <div class="grid grid-cols-2 gap-3 md:grid-cols-4">

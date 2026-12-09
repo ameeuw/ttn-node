@@ -44,6 +44,7 @@ module.exports = (env, argv) => {
     ],
     output: {
       filename: "bundle.js",
+      chunkFilename: "[name].js", // lazily loaded parts (europe-map, mqtt)
       path: path.resolve(__dirname, "build"),
       clean: true,
     },
