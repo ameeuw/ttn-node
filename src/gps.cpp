@@ -78,12 +78,14 @@ void updateGPS(uint16_t counter)
 {
     setup_gps();
     int gpsStatus = getGPS();
+#ifdef AXP
     if (gpsStatus == 0)
         // Increase voltage for GPS to get a fix
         axp_gps(1);
     else
         // Reduce voltage for GPS to save power
         axp_gps(2);
+#endif
 
     if (gpsStatus == 1)
     {

@@ -103,15 +103,16 @@ void getLoraStatusJson(DynamicJsonDocument &doc)
 {
     doc["time"] = now();
     // Lora Stats
-    doc["lora"]["up"] = LMIC.seqnoUp;
-    doc["lora"]["down"] = LMIC.seqnoDn;
-    doc["lora"]["joined"] = joined;
-    int16_t snrTenfold = getSnrTenfold();
-    int8_t snr = snrTenfold / 10;
-    int8_t snrDecimalFraction = snrTenfold % 10;
-    int16_t rssi = getRssi(snr);
-    doc["lora"]["rssi"] = rssi;
-    doc["lora"]["snr"] = float(snr + snrDecimalFraction / 10.0);
+    LoraStats st = getLoraStats();
+    doc["lora"]["up"] = st.fCntUp;
+    doc["lora"]["down"] = st.fCntDown;
+    doc["lora"]["joined"] = st.joined;
+    doc["lora"]["devAddr"] = String(st.devAddr, HEX);
+    doc["lora"]["dataRate"] = st.dataRate;
+    doc["lora"]["lastState"] = st.lastState;
+    doc["lora"]["joinAttempts"] = st.joinAttempts;
+    doc["lora"]["rssi"] = st.lastRssi;
+    doc["lora"]["snr"] = st.lastSnr;
 
     for (auto queue : {uplinkQueue, downlinkQueue})
     {
@@ -197,8 +198,10 @@ void getRegistryStatusJson(DynamicJsonDocument &doc)
 void getTaskStatusJson(DynamicJsonDocument &doc)
 {
     doc["time"] = now();
-    for (auto task : {MqttTask, LmicTask, HandleUplinkMsgTask, HandleDownlinkMsgTask})
+    for (auto task : {MqttTask, RadioLibTask, HandleDownlinkMsgTask})
     {
+        if (task == NULL)
+            continue; // e.g. LoRaWAN disabled (BOARD_DEV or radio init failed)
         String name = pcTaskGetTaskName(task);
         doc["tasks"][name]["stack"] = uxTaskGetStackHighWaterMark(task);
         doc["tasks"][name]["name"] = name;

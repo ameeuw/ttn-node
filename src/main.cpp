@@ -1,6 +1,5 @@
 #include <include.h>
 
-#include "IPv6Address.h"
 
 #define HTTP_PORT 80
 #define DNS_PORT 53
@@ -144,7 +143,7 @@ void setup()
   WiFi.softAP("LOPY_0001");
 #elif defined(DEV4)
   WiFi.softAP("LOPY_0002");
-#elif defined(BOARD_TBEAM)
+#elif defined(BOARD_TBEAM) || defined(BOARD_TBEAM_1W)
   WiFi.softAP("LUDWIG", WIFI_PASSWORD, 12, false, 10);
   if (!MDNS.begin("ludwig"))
     Serial.println("Error setting up MDNS responder!");
@@ -247,7 +246,7 @@ void setup()
     char response[100];
 
     if (request->params() > 0) {
-      AsyncWebParameter* p = request->getParam(0);
+      const AsyncWebParameter* p = request->getParam(0);
       if (strcmp(p->value().c_str(), "CMD_SET_TIME") == 0) {
         Serial.println("SETTING TIME");
         uint32_t timestamp = request->getParam(1)->value().toInt();
@@ -311,9 +310,9 @@ void statusTask(void *parameter)
 
     if (counter % 6 == 0)
     {
-#ifdef BOARD_TBEAM
+#ifdef HAS_GPS
       updateGPS(counter);
-#endif // BOARD_TBEAM
+#endif // HAS_GPS
 
       updateNodeTime();
     }

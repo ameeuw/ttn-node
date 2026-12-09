@@ -1,27 +1,14 @@
 #include "radiolib-helpers.h"
 
-// LoRaWAN queues
-linkMessage uplinklinkMessage;
 QueueHandle_t uplinkQueue = xQueueCreate(10, sizeof(struct linkMessage *));
-TaskHandle_t HandleDownlinkMsgTask;
-TaskHandle_t HandleUplinkMsgTask;
+TaskHandle_t HandleDownlinkMsgTask = NULL;
 
 void initHelperTasks(void)
 {
     xTaskCreatePinnedToCore(
-        handleUplinkMsgTask,  /* Task function. */
-        "Handle Uplink Task", /* String with name of task. */
-        10000,                /* Stack size in words. */
-        NULL,                 /* Parameter passed as input of the task */
-        3,                    /* Priority of the task. */
-        &HandleUplinkMsgTask, /* Task handle. */
-        1                     /* Pinned CPU core. */
-    );
-
-    xTaskCreatePinnedToCore(
         handleDownlinkMsgTask,  /* Task function. */
         "Handle Downlink Task", /* String with name of task. */
-        10000,                  /* Stack size in words. */
+        10000,                  /* Stack size in bytes. */
         NULL,                   /* Parameter passed as input of the task */
         2,                      /* Priority of the task. */
         &HandleDownlinkMsgTask, /* Task handle. */
@@ -45,55 +32,12 @@ String publishLinkMessage(const char *topic, const linkMessage *pMessage)
     return message;
 }
 
-void handleUplinkMsgTask(void *parameter)
+void reportUplink(const linkMessage *msg)
 {
-    uint8_t count = 0;
-    const TickType_t xDelay = 60000 / portTICK_PERIOD_MS;
-    struct linkMessage *prxuplinkMessage;
-
-    while (true)
-    {
-        UBaseType_t uplinkMessagesWaiting = uxQueueMessagesWaiting(uplinkQueue);
-        Serial.printf("%d uplink(s) waiting...\n", uplinkMessagesWaiting);
-
-        if (joined)
-        {
-            Serial.printf("Working uplinkQueue.\n");
-
-            // Pend on new message in queue and forward it to the corresponding handler
-            if (xQueueReceive(uplinkQueue, &(prxuplinkMessage), portMAX_DELAY))
-            {
-                Serial.println("Got pending uplink message");
-                Serial.printf("fport: %d; length: %d\n", prxuplinkMessage->fport, prxuplinkMessage->length);
-
-                if (joined)
-                {
-                    int16_t result = scheduleUplink(prxuplinkMessage->fport, prxuplinkMessage->data, prxuplinkMessage->length, false);
-                    if (result == RADIOLIB_ERR_NONE)
-                    {
-                        lastUplinks.add(*prxuplinkMessage);
-                        String topic = "ludwig/lora/uplink";
-                        String message = publishLinkMessage(topic.c_str(), prxuplinkMessage);
-                        Serial.printf("Published message in topic '%s': %s\n", topic.c_str(), message.c_str());
-                    }
-                    else
-                    {
-                        Serial.printf("Uplink not scheduled, error code: %d\n", result);
-                    }
-                    count = 0;
-                }
-
-                vPortFree(prxuplinkMessage);
-                vPortFree(prxuplinkMessage->data);
-            }
-        }
-        else
-        {
-            Serial.println("Not joined yet.");
-        }
-
-        vTaskDelay(xDelay);
-    }
+    lastUplinks.add(*msg);
+    const char *topic = "ludwig/lora/uplink";
+    String message = publishLinkMessage(topic, msg);
+    Serial.printf("Published message in topic '%s': %s\n", topic, message.c_str());
 }
 
 void handleDownlinkMsgTask(void *parameter)
@@ -114,29 +58,30 @@ void handleDownlinkMsgTask(void *parameter)
             Serial.print("payload: ");
             for (uint8_t i = 0; i < (uint8_t)prxdownlinkMessage->length; i++)
             {
-                Serial.print(prxdownlinkMessage->data[i]);
+                Serial.printf("%02X ", prxdownlinkMessage->data[i]);
             }
+            Serial.println();
 
-            String topic = "ludwig/lora/downlink";
-            String message = publishLinkMessage(topic.c_str(), prxdownlinkMessage);
-
-            Serial.printf("Published message in topic '%s': %s\n", topic.c_str(), message.c_str());
+            const char *topic = "ludwig/lora/downlink";
+            String message = publishLinkMessage(topic, prxdownlinkMessage);
+            Serial.printf("Published message in topic '%s': %s\n", topic, message.c_str());
 
             if (prxdownlinkMessage->fport == cmdPort && prxdownlinkMessage->length == 1 && prxdownlinkMessage->data[0] == resetCmd)
             {
-                serial.println("Reset cmd received.");
+                Serial.println("Reset cmd received.");
             }
-            else if (prxdownlinkMessage->fport == cmdPort && prxdownlinkMessage->data[0] == setTimeCmd && prxdownlinkMessage->length == 5)
+            else if (prxdownlinkMessage->fport == cmdPort && prxdownlinkMessage->length == 5 && prxdownlinkMessage->data[0] == setTimeCmd)
             {
                 uint32_t unixtime = prxdownlinkMessage->data[1] | (uint32_t)prxdownlinkMessage->data[2] << 8 | (uint32_t)prxdownlinkMessage->data[3] << 16 | (uint32_t)prxdownlinkMessage->data[4] << 24;
-                Serial.printf("Setting RTC to unix time: %d\n", unixtime);
+                Serial.printf("Setting RTC to unix time: %lu\n", (unsigned long)unixtime);
 #ifdef USE_RTC
                 rtc.adjust(unixtime);
 #else
                 setTime(unixtime);
 #endif
             }
-            lastDownlinks.add(*prxdownlinkMessage);
+            lastDownlinks.add(*prxdownlinkMessage); // copies the data
+            vPortFree(prxdownlinkMessage->data);
             vPortFree(prxdownlinkMessage);
         }
     }

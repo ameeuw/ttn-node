@@ -21,8 +21,10 @@ extern HardwareSerial serialGPS;
 
 #define UTC_OFFSET 1 // Central European Time
 
+#ifndef GPS_RX // board files may override (ESP32-side UART pins)
 #define GPS_RX 34
 #define GPS_TX 12
+#endif
 #define GPS_INTERVAL 600
 #define GPS_MOVE_DIST 25
 

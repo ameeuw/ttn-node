@@ -12,13 +12,16 @@
 #include <PicoWebsocket.h>
 
 #include "esp_wifi.h"
+#include "esp_idf_version.h"
+#if ESP_IDF_VERSION_MAJOR >= 5
+#include "esp_chip_info.h"
+#include "esp_netif.h"
+#endif
 #include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 
-#ifdef BOARD_TBEAM
 #include <TinyGPS++.h>
-#endif // BOARD_TBEAM
 
 #include <AsyncTCP.h>
 #include <DNSServer.h>
@@ -51,6 +54,11 @@
 #include BSFILE // Include Board Support File
 #include "../keyfiles/lorawan-keys.h"
 
+#ifndef WIFI_PASSWORD
+#warning "WIFI_PASSWORD not defined in keyfiles/lorawan-keys.h: the access point is OPEN"
+#define WIFI_PASSWORD NULL
+#endif
+
 /*
 **************************************************
 *              Components
@@ -61,7 +69,6 @@
 #include "utils.h"
 #include "radiolib-node.h"
 #include "http-helpers.h"
-#include "power.h"
 #include "parsers.h"
 #include "radiolib-helpers.h"
 #include "mqtt.h"

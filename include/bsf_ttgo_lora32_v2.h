@@ -76,8 +76,7 @@ enum class PrintTarget
     Serial,
     Display
 };
-#include "lmic.h"
-#include "hal/hal.h"
+#include <RadioLib.h>
 
 #ifdef USE_DISPLAY
 #include "U8x8lib.h"
@@ -89,12 +88,6 @@ enum class PrintTarget
 // Can be useful for boards with MCU with integrated USB support.
 // #define WAITFOR_SERIAL_SECONDS_DEFAULT 10   // -1 waits indefinitely
 
-// LMIC Clock Error
-// This is only needed for slower 8-bit MCUs (e.g. 8MHz ATmega328 and ATmega32u4).
-// Value is defined in parts per million (of MAX_CLOCK_ERROR).
-// #ifndef LMIC_CLOCK_ERROR_PPM
-//     #define LMIC_CLOCK_ERROR_PPM 0
-// #endif
 
 #if defined(USE_DISPLAY) && defined(USE_LED) && LED_PIN == LED_ONBOARD
 #error Invalid option: USE_DISPLAY and USE_LED cannot be used together.

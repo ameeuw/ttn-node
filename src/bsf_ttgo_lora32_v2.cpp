@@ -1,13 +1,13 @@
-
 #ifdef BOARD_TTGO
-#include "bsf_ttgo_lora32_v2.h"
+#include "radiolib-node.h"
 
-// RadioLib module instances
+// TTGO LoRa32 v2.0 (SX1276): NSS 18, DIO0 26, RST not connected,
+// DIO1 must be hand-wired to GPIO33 (see bsf_ttgo_lora32_v2.h).
 SX1276 radioModule = new Module(18, 26, RADIOLIB_NC, 33);
 LoRaWANNode lorawanNode(&radioModule, &EU868);
 
 #ifdef USE_SERIAL
-HardwareSerial &serial = Serial;
+SerialPort_t &serial = Serial;
 #endif
 
 #ifdef USE_LED
@@ -15,36 +15,30 @@ EasyLed led(LED_BUILTIN, EasyLed::ActiveLevel::Low);
 #endif
 
 #ifdef USE_DISPLAY
-// Create U8x8 instance for SSD1306 OLED display (no reset) using hardware I2C.
-U8X8_SSD1306_128X64_NONAME_HW_I2C display(/*rst*/ U8X8_PIN_NONE, /*scl*/ SCL, /*sda*/ SDA);
+// SSD1306 OLED (no reset) using hardware I2C.
+U8X8_SSD1306_128X64_NONAME_HW_I2C displayImpl(/*rst*/ U8X8_PIN_NONE, /*scl*/ SCL, /*sda*/ SDA);
+U8X8 &display = displayImpl;
 #endif
 
 bool boardInit(InitType initType)
 {
-    // This function is used to perform board specific initializations.
-    // Required as part of standard template.
-
-    // InitType::Hardware        Must be called at start of setup() before anything else.
-    // InitType::PostInitSerial  Must be called after initSerial() before other initializations.
-
-    bool success = true;
     switch (initType)
     {
     case InitType::Hardware:
-        // Note: Serial port and display are not yet initialized and cannot be used use here.
-        // Initialize SPI for RadioLib
-        SPI.begin();
-        
-        // Set global RadioLib pointers
+        SPI.begin(); // variant defaults: SCK 5, MISO 19, MOSI 27, SS 18
         radio = &radioModule;
         node = &lorawanNode;
         break;
 
     case InitType::PostInitSerial:
-        // Note: If enabled Serial port and display are already initialized here.
-        // No actions required for this board.
         break;
     }
-    return success;
+    return true;
 }
-#endif
+
+int16_t boardRadioBegin()
+{
+    return radioModule.begin(868.1, 125.0, 9, 7, RADIOLIB_SX127X_SYNC_WORD, 10, 8, 0);
+}
+
+#endif // BOARD_TTGO

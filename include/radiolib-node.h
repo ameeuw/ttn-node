@@ -2,22 +2,14 @@
  *
  *  File:         radiolib-node.h
  *
- *  Function:     RadioLib-node main header file.
+ *  Function:     RadioLib LoRaWAN node: board interface, LoRaWAN task, status.
  *
- *  Copyright:    Copyright (c) 2024 LMIC Node Rebuild Project
- *
- *                Permission is hereby granted, free of charge, to anyone
- *                obtaining a copy of this document and accompanying files to do,
- *                whatever they want with them without any restriction, including,
- *                but not limited to, copying, modification and redistribution.
- *                The above copyright notice and this permission notice shall be
- *                included in all copies or substantial portions of the Software.
- *
- *                THE SOFTWARE IS PROVIDED "AS IS", WITHOUT ANY WARRANTY.
+ *  Threading:    The LoRaWAN task (radioLibTask) is the ONLY code that touches the
+ *                radio and the LoRaWANNode. RadioLib is not thread-safe and its calls
+ *                block for whole Rx windows. Other tasks talk to it through
+ *                uplinkQueue / downlinkQueue and read the cached getLoraStats().
  *
  *  License:      MIT License. See accompanying LICENSE file.
- *
- *  Author:       LMIC Node Rebuild Project
  *
  ******************************************************************************/
 
@@ -26,42 +18,59 @@
 
 #include "include.h"
 
-// Default LoRaWAN parameters
-const uint8_t DefaultABPDataRate = 5; // SF7BW125 equivalent
-const int8_t DefaultABPTxPower = 14;
-
+// ---------------------------------------------------------------------------
+// Board interface (implemented in src/bsf_*.cpp)
+// ---------------------------------------------------------------------------
+// InitType::Hardware:       pins, power rails, SPI; sets `radio` and `node`.
+// InitType::PostInitSerial: anything that needs Serial/display.
 extern bool boardInit(InitType initType);
+// radio.begin() plus board specific radio setup (TCXO, RF switch, PA). Called once.
+extern int16_t boardRadioBegin();
+
+extern PhysicalLayer *radio;
+extern LoRaWANNode *node;
 
 #ifdef USE_SERIAL
-extern HardwareSerial &serial;
+typedef std::remove_reference<decltype(Serial)>::type SerialPort_t; // HardwareSerial or USB CDC (ESP32-S3)
+extern SerialPort_t &serial;
 #endif
 
 #ifdef USE_DISPLAY
-// Create U8x8 instance for SSD1306 OLED display (no reset) using hardware I2C.
-extern U8X8_SSD1306_128X64_NONAME_HW_I2C display;
+extern U8X8 &display;
 #endif
 
-// Forward declarations
-extern TaskHandle_t RadioLibTask;
-void radioLibTask(void *);
-
-void processDownlink(uint32_t timestamp, uint8_t fPort, uint8_t *data, uint8_t dataLength);
-void onRadioLibEvent(uint16_t eventType, void* eventData);
-void initRadioLib(void);
-int16_t getSnrTenfold(void);
-int16_t getRssi(void);
-int16_t scheduleUplink(uint8_t fPort, uint8_t *data, uint8_t dataLength, bool confirmed);
-extern bool joined;
-
-#ifndef DO_WORK_INTERVAL_SECONDS     // Should be set in platformio.ini
-#define DO_WORK_INTERVAL_SECONDS 300 // Default 5 minutes if not set
+// ---------------------------------------------------------------------------
+// LoRaWAN configuration (override in platformio.ini or the board header)
+// ---------------------------------------------------------------------------
+#ifndef DO_WORK_INTERVAL_SECONDS     // Minimum spacing between uplinks
+#define DO_WORK_INTERVAL_SECONDS 300
 #endif
 
-#define TIMESTAMP_WIDTH 12 // Number of columns to display eventtime (zero-padded)
-#define MESSAGE_INDENT TIMESTAMP_WIDTH + 3
+// Rx window padding (RadioLib scanGuard, ms). RadioLib default is 10.
+// SX126x boards need more on RadioLib 7.x for SF12 downlinks (see bsf_ttgo_t_beam_1w.h).
+#ifndef LORAWAN_SCAN_GUARD
+#define LORAWAN_SCAN_GUARD 10
+#endif
+
+// Join data rates tried in order (EU868: DR5 = SF7 ... DR0 = SF12); the last one repeats.
+#ifndef LORAWAN_JOIN_DRS
+#define LORAWAN_JOIN_DRS {5, 3, 1, 0}
+#endif
+
+#ifndef LORAWAN_ADR
+#define LORAWAN_ADR true
+#endif
+
+// Minimum pause after a failed join; the 1% duty cycle (100 x airtime) is applied on top.
+#ifndef LORAWAN_JOIN_RETRY_MIN_SECONDS
+#define LORAWAN_JOIN_RETRY_MIN_SECONDS 30
+#endif
 
 #if !defined(ABP_ACTIVATION) && !defined(OTAA_ACTIVATION)
 #define OTAA_ACTIVATION
+#endif
+#if defined(ABP_ACTIVATION) && defined(OTAA_ACTIVATION)
+#error Only one of ABP_ACTIVATION and OTAA_ACTIVATION can be defined.
 #endif
 
 enum class ActivationMode
@@ -75,10 +84,6 @@ const ActivationMode activationMode = ActivationMode::OTAA;
 const ActivationMode activationMode = ActivationMode::ABP;
 #endif
 
-#if defined(ABP_ACTIVATION) && defined(OTAA_ACTIVATION)
-#error Only one of ABP_ACTIVATION and OTAA_ACTIVATION can be defined.
-#endif
-
 #if defined(ABP_ACTIVATION) && defined(ABP_DEVICEID)
 const char deviceId[] = ABP_DEVICEID;
 #elif defined(DEVICEID)
@@ -87,41 +92,44 @@ const char deviceId[] = DEVICEID;
 const char deviceId[] = DEVICEID_DEFAULT;
 #endif
 
-// Allow WAITFOR_SERIAL_SECONDS to be defined in platformio.ini.
-// If used it shall be defined in the [common] section.
-// The common setting will only be used for boards that have
-// USE_SERIAL defined and WAITFOR_SERIAL_SECONDS > 0 defined.
 #ifndef WAITFOR_SERIAL_SECONDS_DEFAULT
 #define WAITFOR_SERIAL_SECONDS_DEFAULT 10
 #endif
 #ifndef WAITFOR_SERIAL_SECONDS
 #define WAITFOR_SERIAL_SECONDS WAITFOR_SERIAL_SECONDS_DEFAULT
 #endif
-
-// Constants for display layout (from original LMIC implementation)
-#define COL_0 0
-#define FRMCNTRS_ROW 6
+#ifndef MONITOR_SPEED
 #define MONITOR_SPEED 115200
-#define WAITFOR_SERIAL_S WAITFOR_SERIAL_SECONDS
-
-// Device ID defaults
-#ifndef DEVICEID_DEFAULT
-#define DEVICEID_DEFAULT "RadioLib-Node"
 #endif
 
-// RadioLib specific declarations
-extern Module* radio;
-extern LoRaWANNode* node;
+#define TIMESTAMP_WIDTH 12 // Number of columns to display eventtime (zero-padded)
+#define MESSAGE_INDENT TIMESTAMP_WIDTH + 3
 
-// RadioLib event types
-#define RADIOLIB_EVENT_JOIN_ACCEPT 0x01
-#define RADIOLIB_EVENT_JOIN_FAILED 0x02
-#define RADIOLIB_EVENT_UPLINK_COMPLETE 0x03
-#define RADIOLIB_EVENT_DOWNLINK_RECEIVED 0x04
-#define RADIOLIB_EVENT_LINK_CHECK 0x05
+// ---------------------------------------------------------------------------
+// Status (snapshot written by the LoRaWAN task, safe to read from other tasks)
+// ---------------------------------------------------------------------------
+struct LoraStats
+{
+    bool joined;
+    uint32_t devAddr;
+    uint32_t fCntUp;
+    uint32_t fCntDown;
+    uint8_t dataRate;
+    int16_t lastState;     // last RadioLib status code
+    uint32_t joinAttempts;
+    float lastRssi;        // of the last received downlink
+    float lastSnr;
+    uint32_t lastUplinkMs; // millis() of the last uplink, 0 = none
+};
 
-// RadioLib error handling
-typedef int16_t radiolib_error_t;
-#define RADIOLIB_ERR_NONE 0
+extern volatile bool joined;
+LoraStats getLoraStats(void);
+int16_t getSnrTenfold(void);
+int16_t getRssi(void);
+
+extern TaskHandle_t RadioLibTask;
+void radioLibTask(void *);
+void initRadioLib(void);
+void processDownlink(uint32_t timestamp, uint8_t fPort, uint8_t *data, uint8_t dataLength);
 
 #endif // RADIOLIB_NODE_H_

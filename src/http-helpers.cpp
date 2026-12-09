@@ -6,15 +6,33 @@ std::map<String, tasmotaNode> clientRegistry;
 void updateClientRegistry()
 {
     wifi_sta_list_t wifi_sta_list;
+#if ESP_IDF_VERSION_MAJOR >= 5
+    esp_netif_pair_mac_ip_t pairs[ESP_WIFI_MAX_CONN_NUM];
+#else
     tcpip_adapter_sta_list_t adapter_sta_list;
+#endif
     memset(&wifi_sta_list, 0, sizeof(wifi_sta_list));
-    memset(&adapter_sta_list, 0, sizeof(adapter_sta_list));
     esp_wifi_ap_get_sta_list(&wifi_sta_list);
+
+#if ESP_IDF_VERSION_MAJOR >= 5
+    // IDF 5 removed tcpip_adapter; resolve the station IPs via the DHCP server lease table.
+    int count = wifi_sta_list.num;
+    for (int i = 0; i < count; i++)
+        memcpy(pairs[i].mac, wifi_sta_list.sta[i].mac, 6);
+    esp_netif_dhcps_get_clients_by_mac(esp_netif_get_handle_from_ifkey("WIFI_AP_DEF"), count, pairs);
+    for (int k = 0; k < count; k++)
+    {
+        struct { uint8_t mac[6]; esp_ip4_addr_t ip; } station;
+        memcpy(station.mac, pairs[k].mac, 6);
+        station.ip = pairs[k].ip;
+#else
+    memset(&adapter_sta_list, 0, sizeof(adapter_sta_list));
     tcpip_adapter_get_sta_list(&wifi_sta_list, &adapter_sta_list);
 
     // Iterate of all stations inside the adapter_sta_list
     for (esp_netif_sta_info_t station : adapter_sta_list.sta)
     {
+#endif
         String mac = "";
         for (int i = 0; i < 6; i++)
         {
@@ -24,7 +42,9 @@ void updateClientRegistry()
         }
         if (mac != "000000000000")
         {
-            String ip = ip4addr_ntoa((ip4_addr_t *)&(station.ip));
+            char ipBuf[16];
+            esp_ip4addr_ntoa(&station.ip, ipBuf, sizeof(ipBuf));
+            String ip = ipBuf;
 
             if (clientRegistry.find(mac.c_str()) != clientRegistry.end())
             {
@@ -32,7 +52,7 @@ void updateClientRegistry()
             else
             {
 
-                Serial.printf("Adding node %s (IP: %s) to registry", mac, ip);
+                Serial.printf("Adding node %s (IP: %s) to registry\n", mac.c_str(), ip.c_str());
                 String hostname = "http://" + ip;
                 String topic = hostname;
                 tasmotaNode node = {hostname, ip, topic};

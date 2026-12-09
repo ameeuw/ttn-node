@@ -36,13 +36,20 @@ void handlePayloadAndQueueUplink(const char *payload)
         if (ptxuplinkMessage == NULL)
         {
             Serial.println(F("Failed to allocate heap memory for ptxuplinkMessage."));
+            vPortFree(uplinkPayload);
         }
         else
         {
             ptxuplinkMessage->fport = T::fport;
             ptxuplinkMessage->length = sizeof(T);
             ptxuplinkMessage->data = (uint8_t *)uplinkPayload;
-            xQueueSend(uplinkQueue, &ptxuplinkMessage, (TickType_t)0);
+            // The LoRaWAN task frees message and data after sending.
+            if (xQueueSend(uplinkQueue, &ptxuplinkMessage, (TickType_t)0) != pdTRUE)
+            {
+                Serial.println(F("uplinkQueue full, dropping uplink."));
+                vPortFree(uplinkPayload);
+                vPortFree(ptxuplinkMessage);
+            }
         }
     }
 }

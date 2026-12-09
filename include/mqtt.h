@@ -15,7 +15,6 @@ extern CircularBuffer lastUplinks;
 extern CircularBuffer lastDownlinks;
 
 extern TaskHandle_t MqttTask;
-extern TaskHandle_t LmicTask;
 void publishStatusMessage();
 
 void mqttTask(void *);

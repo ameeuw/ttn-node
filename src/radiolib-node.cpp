@@ -1,295 +1,369 @@
 #include "radiolib-node.h"
+#include <Preferences.h>
 
-// Forward declarations for utility functions
-void printHeader(void);
-bool initSerial(unsigned long speed, int16_t timeoutSeconds);
-void initDisplay(void);
+// RadioLib objects - set by boardInit(InitType::Hardware) in the board support file.
+PhysicalLayer *radio = nullptr;
+LoRaWANNode *node = nullptr;
 
-bool joined = false;
+volatile bool joined = false;
+TaskHandle_t RadioLibTask = NULL;
 
-linkMessage downlinkMessage;
+// downlinkQueue: LoRaWAN task -> handleDownlinkMsgTask (radiolib-helpers.cpp)
 QueueHandle_t downlinkQueue = xQueueCreate(10, sizeof(struct linkMessage *));
 
-// RadioLib objects - will be initialized in board-specific files
-Module* radio = nullptr;
-LoRaWANNode* node = nullptr;
+static LoraStats stats = {};
+static portMUX_TYPE statsMux = portMUX_INITIALIZER_UNLOCKED;
+static Preferences store;
+static bool sessionRestorePending = false; // setBufferSession() accepted a saved session
 
-// Helper function to convert ASCII hex string to byte value.
-uint8_t ASCII2Hex(const char str[2])
-{
-    unsigned char ASCII = 0;
-    // High Nibble
-    if (str[0] >= 'A' && str[0] <= 'F')
-        ASCII = str[0] - 'A' + 10;
-    else if (str[0] >= 'a' && str[0] <= 'f')
-        ASCII = str[0] - 'a' + 10;
-    else
-        ASCII = str[0] - '0';
-    ASCII <<= 4;
-    // Low Nibble
-    if (str[1] >= 'A' && str[1] <= 'F')
-        ASCII |= str[1] - 'A' + 10;
-    else if (str[1] >= 'a' && str[1] <= 'f')
-        ASCII |= str[1] - 'a' + 10;
-    else
-        ASCII |= str[1] - '0';
-    return ASCII;
-}
-
-// LoRaWAN keys and configuration
-#ifdef OTAA_ACTIVATION
-// Use the existing key arrays from lorawan-keys.h
-const uint8_t DEVEUI[8] = {OTAA_DEVEUI};
-const uint8_t APPEUI[8] = {OTAA_APPEUI};
-const uint8_t APPKEY[16] = {OTAA_APPKEY};
-
-// Copy keys for RadioLib (keys are already in binary format)
-void getDevEui(uint8_t *buf)
-{
-    memcpy(buf, DEVEUI, 8);
-}
-
-void getAppEui(uint8_t *buf)
-{
-    memcpy(buf, APPEUI, 8);
-}
-
-void getAppKey(uint8_t *buf)
-{
-    memcpy(buf, APPKEY, 16);
-}
-#else
-// ABP activation
-static const uint32_t DEVADDR = ABP_DEVADDR;
-static const uint8_t NWKSKEY[16] = {ABP_NWKSKEY};
-static const uint8_t APPSKEY[16] = {ABP_APPSKEY};
+// ---------------------------------------------------------------------------
+// Keys (keyfiles/lorawan-keys.h, RadioLib format: EUIs as uint64_t MSB first,
+// exactly as shown in the TTN console)
+// ---------------------------------------------------------------------------
+#if defined(OTAA_DEVEUI) || defined(OTAA_APPEUI) || defined(OTAA_APPKEY)
+#error "keyfiles/lorawan-keys.h is in the old LMIC format (LSB byte arrays). Convert it to the RadioLib format in keyfiles/lorawan-keys_example.h."
 #endif
 
-int16_t getSnrTenfold(void)
+#ifdef OTAA_ACTIVATION
+static const uint64_t joinEUI = LORAWAN_JOIN_EUI;
+static const uint64_t devEUI = LORAWAN_DEV_EUI;
+static const uint8_t appKey[16] = {LORAWAN_APP_KEY};
+#ifdef LORAWAN_NWK_KEY
+static const uint8_t nwkKey[16] = {LORAWAN_NWK_KEY}; // LoRaWAN 1.1
+#define NWK_KEY_PTR nwkKey
+#else
+#define NWK_KEY_PTR NULL // LoRaWAN 1.0.x: AppKey only
+#endif
+#else
+static const uint32_t devAddr = ABP_DEVADDR;
+static const uint8_t nwkSKey[16] = {ABP_NWKSKEY};
+static const uint8_t appSKey[16] = {ABP_APPSKEY};
+#endif
+
+// ---------------------------------------------------------------------------
+// Status
+// ---------------------------------------------------------------------------
+LoraStats getLoraStats(void)
 {
-    if (node == nullptr) return 0;
-    // RadioLib returns SNR in dB as float, convert to tenths
-    return (int16_t)(node->getSNR() * 10.0f);
+    taskENTER_CRITICAL(&statsMux);
+    LoraStats copy = stats;
+    taskEXIT_CRITICAL(&statsMux);
+    return copy;
 }
 
-int16_t getRssi(void)
+int16_t getSnrTenfold(void) { return (int16_t)(getLoraStats().lastSnr * 10.0f); }
+int16_t getRssi(void) { return (int16_t)getLoraStats().lastRssi; }
+
+static void updateStats(int16_t state)
 {
-    if (node == nullptr) return -999;
-    return (int16_t)node->getRSSI();
+    // Called from the LoRaWAN task only (owns node).
+    LoraStats s = getLoraStats();
+    s.joined = joined;
+    s.lastState = state;
+    if (joined)
+    {
+        s.devAddr = node->getDevAddr();
+        s.fCntUp = node->getFCntUp();
+        s.fCntDown = node->getAFCntDown() > node->getNFCntDown() ? node->getAFCntDown() : node->getNFCntDown();
+    }
+    taskENTER_CRITICAL(&statsMux);
+    stats = s;
+    taskEXIT_CRITICAL(&statsMux);
 }
 
-void setupRadioLib(bool adrEnabled = true,
-                   uint8_t abpDataRate = DefaultABPDataRate,
-                   int8_t abpTxPower = DefaultABPTxPower)
+static void publishLoraEvent(const char *event, int16_t state)
 {
-    if (node == nullptr) {
-        Serial.println(F("Error: LoRaWAN node not initialized"));
-        return;
-    }
-
-    // Set up LoRaWAN node
-    int16_t state = node->begin();
-    if (state != RADIOLIB_ERR_NONE) {
-        Serial.print(F("LoRaWAN node initialization failed, code "));
-        Serial.println(state);
-        return;
-    }
-
-    // Configure LoRaWAN parameters
-    if (activationMode == ActivationMode::OTAA) {
-        uint8_t devEui[8], appEui[8], appKey[16];
-        getDevEui(devEui);
-        getAppEui(appEui);
-        getAppKey(appKey);
-        
-        state = node->beginOTAA(devEui, appEui, appKey);
-        if (state != RADIOLIB_ERR_NONE) {
-            Serial.print(F("OTAA setup failed, code "));
-            Serial.println(state);
-            return;
-        }
-    } else {
-        // ABP activation
-        state = node->beginABP(DEVADDR, NWKSKEY, APPSKEY);
-        if (state != RADIOLIB_ERR_NONE) {
-            Serial.print(F("ABP setup failed, code "));
-            Serial.println(state);
-            return;
-        }
-        joined = true; // ABP is considered "joined" immediately
-    }
-
-    // Set ADR mode
-    node->setADR(adrEnabled);
-    
-    // Set data rate and power for ABP
-    if (activationMode == ActivationMode::ABP) {
-        node->setDatarate(abpDataRate);
-        node->setTxPower(abpTxPower);
-    }
-
-    Serial.println(F("RadioLib LoRaWAN setup complete"));
-}
-
-// RadioLib event callback - simplified for now
-void onRadioLibEvent(uint16_t eventType, void* eventData)
-{
-    uint32_t timestamp = millis(); // Use millis() instead of LMIC's os_getTime()
-
-    const String topic = "ludwig/lora/event";
-    DynamicJsonDocument doc(1024);
-    doc["timestamp"] = timestamp;
-    doc["event"] = eventType;
+    DynamicJsonDocument doc(256);
+    doc["timestamp"] = millis();
+    doc["event"] = event;
+    doc["state"] = state;
     String message;
     serializeJson(doc, message);
-    Serial.println(message);
-    mqtt.publish(topic, message);
+    Serial.printf("[LoRaWAN] %s\n", message.c_str());
+    mqtt.publish("ludwig/lora/event", message);
+}
 
-    switch (eventType) {
-        case RADIOLIB_EVENT_JOIN_ACCEPT:
-            Serial.println(F("Join accept received"));
-            joined = true;
-            break;
+// ---------------------------------------------------------------------------
+// Persistence: DevNonce/JoinNonce counters and the session (frame counters, keys)
+// survive reboots, so the node neither reuses DevNonces (rejected by LoRaWAN 1.0.4/1.1
+// servers) nor rejoins on every boot.
+// ---------------------------------------------------------------------------
+static void saveNonces()
+{
+    store.putBytes("nonces", node->getBufferNonces(), RADIOLIB_LORAWAN_NONCES_BUF_SIZE);
+}
 
-        case RADIOLIB_EVENT_JOIN_FAILED:
-            Serial.println(F("Join failed"));
-            joined = false;
-            break;
+static void saveSession()
+{
+    store.putBytes("session", node->getBufferSession(), RADIOLIB_LORAWAN_SESSION_BUF_SIZE);
+}
 
-        case RADIOLIB_EVENT_UPLINK_COMPLETE:
-            Serial.println(F("Uplink complete"));
-            break;
-
-        case RADIOLIB_EVENT_DOWNLINK_RECEIVED:
-            Serial.println(F("Downlink received"));
-            // Handle downlink data processing here
-            break;
-
-        default:
-            Serial.print(F("Unknown RadioLib event: "));
-            Serial.println(eventType);
-            break;
+static void restorePersistence()
+{
+    const size_t bufSize = max((size_t)RADIOLIB_LORAWAN_SESSION_BUF_SIZE, (size_t)RADIOLIB_LORAWAN_NONCES_BUF_SIZE);
+    uint8_t buf[bufSize];
+    if (store.getBytesLength("nonces") == RADIOLIB_LORAWAN_NONCES_BUF_SIZE)
+    {
+        store.getBytes("nonces", buf, RADIOLIB_LORAWAN_NONCES_BUF_SIZE);
+        int16_t state = node->setBufferNonces(buf);
+        Serial.printf("[LoRaWAN] restore nonces: %d\n", state);
+        if (state == RADIOLIB_ERR_NONE && store.getBytesLength("session") == RADIOLIB_LORAWAN_SESSION_BUF_SIZE)
+        {
+            store.getBytes("session", buf, RADIOLIB_LORAWAN_SESSION_BUF_SIZE);
+            state = node->setBufferSession(buf);
+            sessionRestorePending = (state == RADIOLIB_ERR_NONE);
+            Serial.printf("[LoRaWAN] restore session: %d\n", state);
+        }
+    }
+    else
+    {
+        Serial.println(F("[LoRaWAN] no saved nonces, starting fresh"));
     }
 }
 
-int16_t scheduleUplink(uint8_t fPort, uint8_t *data, uint8_t dataLength, bool confirmed)
+// ---------------------------------------------------------------------------
+// Activation
+// ---------------------------------------------------------------------------
+static int16_t setupNode()
 {
-    if (node == nullptr || !joined) {
-        return -1; // Not ready
-    }
-
-    uint32_t timestamp = millis();
-    Serial.print(F("Scheduling uplink on port "));
-    Serial.print(fPort);
-    Serial.print(F(", length "));
-    Serial.println(dataLength);
-
     int16_t state;
-    if (confirmed) {
-        state = node->sendReceive(data, dataLength, fPort);
-    } else {
-        state = node->uplink(data, dataLength, fPort);
-    }
-
-    if (state == RADIOLIB_ERR_NONE) {
-        Serial.println(F("Uplink scheduled successfully"));
-    } else {
-        Serial.print(F("Uplink failed, code "));
-        Serial.println(state);
-    }
-
+#ifdef OTAA_ACTIVATION
+    state = node->beginOTAA(joinEUI, devEUI, NWK_KEY_PTR, appKey);
+#else
+    // LoRaWAN 1.0.x ABP: only NwkSKey (as NwkSEncKey) and AppSKey.
+    state = node->beginABP(devAddr, NULL, NULL, nwkSKey, appSKey);
+#endif
+    node->scanGuard = LORAWAN_SCAN_GUARD;
     return state;
 }
 
-void processDownlink(uint32_t txCompleteTimestamp, uint8_t fPort, uint8_t *data, uint8_t dataLength)
+// One activation attempt (setupNode() must have run once before). Returns true when a
+// session is active.
+static bool activate(uint32_t attempt)
 {
-    // This function is called from the RadioLib event handler
-    // when a downlink message was received.
-    linkMessage *ptxdownlinkMessage = (linkMessage *)pvPortMalloc(sizeof(linkMessage));
-    if (ptxdownlinkMessage == NULL) {
+    static const uint8_t joinDrs[] = LORAWAN_JOIN_DRS;
+    const uint8_t nDrs = sizeof(joinDrs) / sizeof(joinDrs[0]);
+    uint8_t dr = joinDrs[attempt < nDrs ? attempt : nDrs - 1];
+
+    // A pending restored session keeps its own data rate.
+    bool restoring = sessionRestorePending;
+    if (!restoring)
+        node->setDatarate(dr);
+    sessionRestorePending = false;
+    int16_t state;
+    printEvent(millis(), activationMode == ActivationMode::OTAA ? "Joining..." : "Activating...");
+    if (restoring)
+        Serial.println(F("[LoRaWAN] activating saved session"));
+    else
+        Serial.printf("[LoRaWAN] activation attempt %lu at DR%u (scanGuard %u ms)\n",
+                      (unsigned long)attempt + 1, dr, (unsigned)LORAWAN_SCAN_GUARD);
+
+#ifdef OTAA_ACTIVATION
+    state = node->activateOTAA();
+    saveNonces(); // DevNonce was consumed, whatever the outcome
+#else
+    state = node->activateABP();
+#endif
+
+    taskENTER_CRITICAL(&statsMux);
+    stats.joinAttempts++;
+    stats.dataRate = dr;
+    taskEXIT_CRITICAL(&statsMux);
+
+    if (state == RADIOLIB_LORAWAN_NEW_SESSION || state == RADIOLIB_LORAWAN_SESSION_RESTORED)
+    {
+        joined = true;
+        node->setADR(LORAWAN_ADR);
+        saveSession();
+        updateStats(state);
+        bool restored = (state == RADIOLIB_LORAWAN_SESSION_RESTORED);
+        printEvent(millis(), restored ? "Session restored" : "Joined");
+        publishLoraEvent(restored ? "session_restored" : "joined", state);
+        Serial.printf("[LoRaWAN] DevAddr %08lX\n", (unsigned long)node->getDevAddr());
+        printFrameCounters();
+        return true;
+    }
+
+    joined = false;
+    updateStats(state);
+    printEvent(millis(), "Join failed");
+    publishLoraEvent("join_failed", state);
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Uplink / downlink
+// ---------------------------------------------------------------------------
+static void sendUplink(linkMessage *msg)
+{
+    // Respect the regional duty cycle (RadioLib tracks the airtime).
+    RadioLibTime_t wait = node->timeUntilUplink();
+    if (wait > 0)
+    {
+        Serial.printf("[LoRaWAN] duty cycle: waiting %lu ms\n", (unsigned long)wait);
+        vTaskDelay(pdMS_TO_TICKS(wait));
+    }
+
+    uint8_t down[256];
+    size_t downLen = 0;
+    LoRaWANEvent_t evUp, evDown;
+    evDown.fPort = 0;
+
+    Serial.printf("[LoRaWAN] uplink fPort %u, %u bytes\n", msg->fport, msg->length);
+    setTxIndicatorsOn(true);
+    int16_t state = node->sendReceive(msg->data, msg->length, msg->fport, down, &downLen, false, &evUp, &evDown);
+    setTxIndicatorsOn(false);
+
+    if (state < RADIOLIB_ERR_NONE)
+    {
+        Serial.printf("[LoRaWAN] uplink failed: %d\n", state);
+        if (state == RADIOLIB_ERR_PACKET_TOO_LONG || state == RADIOLIB_ERR_INVALID_PAYLOAD)
+            Serial.printf("[LoRaWAN] payload of %u bytes does not fit DR%u; dropped\n", msg->length, getLoraStats().dataRate);
+        if (state == RADIOLIB_ERR_NETWORK_NOT_JOINED)
+            joined = false;
+        updateStats(state);
+        publishLoraEvent("uplink_failed", state);
+        return;
+    }
+
+    saveSession(); // persist frame counters
+    taskENTER_CRITICAL(&statsMux);
+    stats.lastUplinkMs = millis();
+    stats.dataRate = evUp.datarate;
+    taskEXIT_CRITICAL(&statsMux);
+
+    reportUplink(msg);
+
+    if (state > 0) // downlink received in Rx window `state`
+    {
+        float rssi = radio->getRSSI();
+        float snr = radio->getSNR();
+        taskENTER_CRITICAL(&statsMux);
+        stats.lastRssi = rssi;
+        stats.lastSnr = snr;
+        taskEXIT_CRITICAL(&statsMux);
+        Serial.printf("[LoRaWAN] downlink in Rx%d: fPort %u, %u bytes, RSSI %.1f dBm, SNR %.1f dB\n",
+                      state, evDown.fPort, (unsigned)downLen, rssi, snr);
+        printDownlinkInfo(evDown.fPort, down, downLen);
+        if (evDown.fPort > 0 && downLen > 0) // fPort 0 = MAC commands only, handled by RadioLib
+            processDownlink(millis(), evDown.fPort, down, (uint8_t)downLen);
+    }
+    updateStats(state);
+    printFrameCounters();
+}
+
+void processDownlink(uint32_t timestamp, uint8_t fPort, uint8_t *data, uint8_t dataLength)
+{
+    // Copy the application downlink into downlinkQueue for handleDownlinkMsgTask.
+    linkMessage *msg = (linkMessage *)pvPortMalloc(sizeof(linkMessage));
+    if (msg == NULL)
+    {
         Serial.println(F("Failed to allocate heap memory."));
-    } else {
-        ptxdownlinkMessage->fport = fPort;
-        ptxdownlinkMessage->length = dataLength;
-        ptxdownlinkMessage->data = (uint8_t*)pvPortMalloc(dataLength);
-        if (ptxdownlinkMessage->data != NULL) {
-            memcpy(ptxdownlinkMessage->data, data, dataLength);
-            xQueueSend(downlinkQueue, &ptxdownlinkMessage, (TickType_t)0);
-        } else {
-            vPortFree(ptxdownlinkMessage);
-            Serial.println(F("Failed to allocate heap memory for downlink data."));
-        }
+        return;
+    }
+    msg->fport = fPort;
+    msg->length = dataLength;
+    msg->data = (uint8_t *)pvPortMalloc(dataLength);
+    if (msg->data == NULL)
+    {
+        vPortFree(msg);
+        Serial.println(F("Failed to allocate heap memory for downlink data."));
+        return;
+    }
+    memcpy(msg->data, data, dataLength);
+    if (xQueueSend(downlinkQueue, &msg, 0) != pdTRUE)
+    {
+        Serial.println(F("downlinkQueue full, dropping downlink."));
+        vPortFree(msg->data);
+        vPortFree(msg);
     }
 }
 
-//  █▀▄ ▄▀█ █▀▄ █ █▀█ █   █ █▄▄   ▀█▀ ▄▀█ █▀ █▄▀
-//  █▀▄ █▀█ █▄▀ █ █▄█ █▄▄ █ █▄█    █  █▀█ ▄█ █ █
-
-TaskHandle_t RadioLibTask;
-
+// ---------------------------------------------------------------------------
+// LoRaWAN task: sole owner of `radio` and `node`
+// ---------------------------------------------------------------------------
 void radioLibTask(void *parameter)
 {
-    const TickType_t xDelay = 100 / portTICK_PERIOD_MS; // 100ms delay
-    while (true) {
-        // RadioLib handles most operations internally via interrupts
-        // This task mainly handles periodic maintenance
-        if (node != nullptr) {
-            // Process any pending LoRaWAN operations
-            node->process();
+    // beginOTAA() resets the DevNonce counter, so it runs exactly once per boot,
+    // followed by restoring the persisted nonces/session.
+    int16_t state = setupNode();
+    if (state != RADIOLIB_ERR_NONE)
+    {
+        Serial.printf("[LoRaWAN] begin failed: %d. LoRaWAN disabled.\n", state);
+        publishLoraEvent("begin_failed", state);
+        vTaskDelete(NULL);
+    }
+    restorePersistence();
+
+    uint32_t attempt = 0;
+    while (true)
+    {
+        if (!joined)
+        {
+            if (node->isActivated())
+                node->clearSession(); // server forgot us: rejoin, keep the nonce counters
+            if (!activate(attempt++))
+            {
+                // 1% duty cycle: wait at least 100x the airtime of the join request just sent
+                // (23 bytes PHY payload, radio still holds that attempt's modulation settings).
+                uint32_t toaMs = radio->getTimeOnAir(23) / 1000UL;
+                uint32_t waitMs = max((uint32_t)LORAWAN_JOIN_RETRY_MIN_SECONDS * 1000UL, toaMs * 100UL);
+                Serial.printf("[LoRaWAN] retrying join in %lu s\n", (unsigned long)(waitMs / 1000));
+                vTaskDelay(pdMS_TO_TICKS(waitMs));
+                continue;
+            }
+            attempt = 0;
         }
-        vTaskDelay(xDelay);
+
+        linkMessage *msg;
+        if (xQueueReceive(uplinkQueue, &msg, pdMS_TO_TICKS(1000)) != pdTRUE)
+            continue;
+
+        sendUplink(msg);
+        vPortFree(msg->data);
+        vPortFree(msg);
+
+        // Keep the old pacing: at most one uplink per DO_WORK_INTERVAL_SECONDS.
+        vTaskDelay(pdMS_TO_TICKS(DO_WORK_INTERVAL_SECONDS * 1000UL));
     }
 }
 
 void initRadioLib()
 {
-    // boardInit(InitType::Hardware) must be called at start of setup() before anything else.
+    // boardInit(InitType::Hardware) must be called before any other hardware access.
     bool hardwareInitSucceeded = boardInit(InitType::Hardware);
 
 #ifdef USE_DISPLAY
     initDisplay();
 #endif
-
 #ifdef USE_SERIAL
-    initSerial(MONITOR_SPEED, WAITFOR_SERIAL_S);
+    initSerial(MONITOR_SPEED, WAITFOR_SERIAL_SECONDS);
 #endif
-
     boardInit(InitType::PostInitSerial);
-
 #if defined(USE_SERIAL) || defined(USE_DISPLAY)
     printHeader();
 #endif
 
-    if (!hardwareInitSucceeded) {
-#ifdef USE_SERIAL
-        serial.println(F("Error: hardware init failed."));
-        serial.flush();
-#endif
+    int16_t state = hardwareInitSucceeded ? boardRadioBegin() : RADIOLIB_ERR_UNKNOWN;
+    if (!hardwareInitSucceeded || state != RADIOLIB_ERR_NONE || node == nullptr)
+    {
+        Serial.printf("Error: radio init failed (%d). LoRaWAN disabled.\n", state);
 #ifdef USE_DISPLAY
-        // Following message shown only if failure was unrelated to I2C.
-        display.setCursor(COL_0, FRMCNTRS_ROW);
-        display.print(F("HW init failed"));
+        display.setCursor(COL_0, STATUS_ROW);
+        display.print(F("Radio failed"));
 #endif
-        abort();
+        return; // keep WiFi/MQTT/web running without LoRaWAN
     }
+    Serial.println(F("Radio initialised"));
 
-    setupRadioLib();
-
-    if (activationMode == ActivationMode::OTAA && node != nullptr) {
-        Serial.println(F("Starting OTAA join..."));
-        int16_t state = node->activate();
-        if (state != RADIOLIB_ERR_NONE) {
-            Serial.print(F("OTAA activation failed, code "));
-            Serial.println(state);
-        }
-    }
+    store.begin("ttn-node", false); // own NVS namespace: keeps other firmwares' nonces intact
 
     xTaskCreatePinnedToCore(
-        radioLibTask,      /* Task function. */
-        "RadioLib Task",   /* String with name of task. */
-        30000,            /* Stack size in words. */
+        radioLibTask,     /* Task function. */
+        "RadioLib Task",  /* String with name of task. */
+        12000,            /* Stack size in words. */
         NULL,             /* Parameter passed as input of the task */
-        1,                /* Priority of the task. */
+        2,                /* Priority of the task. */
         &RadioLibTask,    /* Task handle. */
         1                 /* Pinned CPU core. */
     );
