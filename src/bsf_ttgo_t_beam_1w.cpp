@@ -73,7 +73,15 @@ bool boardInit(InitType initType)
         break;
 
     case InitType::PostInitSerial:
+    {
+#ifdef USE_DISPLAY
+        // U8x8 does not report a missing display; probe the SH1106 so the log says so.
+        Wire.beginTransmission(0x3C);
+        uint8_t err = Wire.endTransmission();
+        Serial.printf("Display: SH1106 at 0x3C %s (I2C %u)\n", err == 0 ? "found" : "NOT found", err);
+#endif
         break;
+    }
     }
     return true;
 }
