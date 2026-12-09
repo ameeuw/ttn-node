@@ -3,31 +3,22 @@
 #include <TinyGPS++.h>
 #include "include.h"
 
-#ifdef ESP32
-#include "soc/rtc_cntl_reg.h"
-#include "soc/rtc.h"
-#include "driver/rtc_io.h"
-#endif
-
-#ifdef CUBECELL
-#include "LoRaWan_APP.h"
-#include "GPS_Air530.h"
-#include "GPS_Air530Z.h"
-
-extern Air530Class serialGPS;
-#else
-extern HardwareSerial serialGPS;
-#endif
-
+// GPS (boards with HAS_GPS): a task reads the receiver continuously, keeps a status
+// snapshot (getGpsStatus / /api/status/gps), sets the clock from GPS time (UTC) and
+// queues a position uplink (fPort 15, gpsStruct) every GPS_UPLINK_INTERVAL_S while a
+// fix is available outside the geofences.
 
 #ifndef GPS_RX // board files may override (ESP32-side UART pins)
 #define GPS_RX 34
 #define GPS_TX 12
 #endif
-#define GPS_INTERVAL 600
-#define GPS_MOVE_DIST 25
+#ifndef GPS_BAUD
+#define GPS_BAUD 9600
+#endif
+#define GPS_UPLINK_INTERVAL_S 180
+#define GPS_FIX_MAX_AGE_MS 5000 // older location data counts as "no fix"
 
-// locations excludet for ttnmapper-upload
+// Locations excluded from position uplinks (e.g. home)
 struct Geofence
 {
     double lat;
@@ -41,20 +32,26 @@ const struct Geofence geofence[] = {
     {48.77845, 9.18001, 5000}    // Stuttgart
 };
 
-template <typename T>
-extern void handlePayloadAndQueueUplink(const char *payload);
+struct GpsStatus
+{
+    bool present;        // receiver sends data (NMEA characters seen in the last 5 s)
+    bool fix;            // valid location not older than GPS_FIX_MAX_AGE_MS
+    double lat, lng;     // degrees (last known position if !fix)
+    double altM;
+    double speedKmh;
+    double courseDeg;
+    uint32_t satellites;
+    double hdop;
+    uint32_t lastFixMs;  // millis() of the last valid location, 0 = never
+    time_t lastFixTime;  // UTC of the last valid location, 0 = unknown
+    uint32_t charsProcessed;
+    uint32_t sentencesWithFix;
+    uint32_t failedChecksums;
+    bool clockSynced;    // device clock was set from GPS
+};
 
-extern TinyGPSPlus gps;
-
-extern double last_lat; // defined with SLEEP_VAR (RTC memory) in gps.cpp
-extern double last_lng;
-
-void setup_gps();
-void end_gps();
-void gps_loop();
-int getGPS();
-void updateGPS(uint16_t counter);
-bool gps_valid();
-bool gps_moved(int meter);
-uint8_t gps_geo();
-uint8_t location_bin(uint8_t *txBuffer, uint8_t offset);
+#ifdef HAS_GPS
+void initGps();
+GpsStatus getGpsStatus();
+TaskHandle_t gpsTaskHandle();
+#endif

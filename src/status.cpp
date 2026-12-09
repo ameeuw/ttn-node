@@ -205,7 +205,12 @@ void systemStatusJson(JsonObject out)
 
 void tasksStatusJson(JsonArray out)
 {
-    for (TaskHandle_t task : {StatusTask, MqttTask, RadioLibTask, HandleDownlinkMsgTask})
+#ifdef HAS_GPS
+    TaskHandle_t gpsTask = gpsTaskHandle();
+#else
+    TaskHandle_t gpsTask = NULL;
+#endif
+    for (TaskHandle_t task : {StatusTask, MqttTask, RadioLibTask, HandleDownlinkMsgTask, gpsTask})
     {
         if (task == NULL)
             continue; // e.g. LoRaWAN disabled (BOARD_DEV or radio init failed)
@@ -234,10 +239,52 @@ void registryStatusJson(JsonObject out)
     xSemaphoreGive(registryLock);
 }
 
+static void nullableNumber(JsonObject o, const char *key, double v, int decimals)
+{
+    if (isnan(v))
+        o[key] = nullptr;
+    else
+        o[key] = serialized(String(v, decimals));
+}
+
+void gpsStatusJson(JsonObject parent)
+{
+#ifdef HAS_GPS
+    GpsStatus g = getGpsStatus();
+    JsonObject o = parent.createNestedObject("gps");
+    o["present"] = g.present;
+    o["fix"] = g.fix;
+    if (g.lastFixMs)
+    {
+        // last known position (current one if fix == true)
+        JsonObject pos = o.createNestedObject("position");
+        pos["lat"] = serialized(String(g.lat, 6));
+        pos["lng"] = serialized(String(g.lng, 6));
+        nullableNumber(pos, "altM", g.altM, 1);
+        nullableNumber(pos, "speedKmh", g.speedKmh, 1);
+        nullableNumber(pos, "courseDeg", g.courseDeg, 0);
+        pos["uptimeMs"] = g.lastFixMs;
+        addTime(pos, "time", g.lastFixTime);
+    }
+    else
+        o["position"] = nullptr;
+    o["satellites"] = g.satellites;
+    nullableNumber(o, "hdop", g.hdop, 2);
+    o["clockSynced"] = g.clockSynced;
+    JsonObject nmea = o.createNestedObject("nmea");
+    nmea["chars"] = g.charsProcessed;
+    nmea["sentencesWithFix"] = g.sentencesWithFix;
+    nmea["failedChecksums"] = g.failedChecksums;
+#else
+    parent["gps"] = nullptr;
+#endif
+}
+
 void fullStatusJson(JsonObject out)
 {
     addEnvelope(out);
     loraStatusJson(out.createNestedObject("lora"));
+    gpsStatusJson(out);
     systemStatusJson(out.createNestedObject("system"));
     tasksStatusJson(out.createNestedArray("tasks"));
     registryStatusJson(out.createNestedObject("registry"));

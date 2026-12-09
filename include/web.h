@@ -7,7 +7,7 @@
 // All of it is behind HTTP Digest authentication when a password is set (Settings).
 //
 //   GET  /api/status                      {time, uptimeMs, lora, system, tasks, registry}
-//   GET  /api/status/lora|system|tasks|registry   {time, uptimeMs, <section>}
+//   GET  /api/status/lora|gps|system|tasks|registry   {time, uptimeMs, <section>}  (gps: null without GPS)
 //   GET  /api/lora/uplinks|downlinks      {time, uptimeMs, items: [{fPort, bytes[], uptimeMs, time}]}
 //   POST /api/lora/uplink   {fPort, hex}  queue an uplink
 //   POST /api/lora/rejoin                 forget the session, join again

@@ -1,148 +1,129 @@
 #include "gps.h"
 
-TinyGPSPlus gps;
-#ifndef CUBECELL
-HardwareSerial serialGPS(1);
-#else
-Air530Class serialGPS;
-#endif
+#ifdef HAS_GPS
+#include "status.h"
 
-void setup_gps()
+static TinyGPSPlus gps;
+static HardwareSerial serialGPS(1);
+static TaskHandle_t GpsTask = NULL;
+static GpsStatus snapshot = {};
+static portMUX_TYPE gpsMux = portMUX_INITIALIZER_UNLOCKED;
+
+GpsStatus getGpsStatus()
 {
-#ifndef CUBECELL
-    serialGPS.begin(9600, SERIAL_8N1, GPS_RX, GPS_TX);
-#else
-    digitalWrite(GPIO14, LOW); // VGPS ON
-    serialGPS.begin();
-#endif
+    taskENTER_CRITICAL(&gpsMux);
+    GpsStatus copy = snapshot;
+    taskEXIT_CRITICAL(&gpsMux);
+    return copy;
 }
 
-void end_gps()
+static uint8_t inGeofence(double lat, double lng)
 {
-    serialGPS.end();
-#ifdef CUBECELL
-    digitalWrite(GPIO14, HIGH); // VGPS OFF
-#endif
-#ifdef ESP32
-    digitalWrite(GPS_TX, HIGH);
-    gpio_hold_en((gpio_num_t)GPS_TX);
-#endif
-}
-
-void gps_loop()
-{
-    unsigned long lock = millis() + 2;
-    while (serialGPS.available() > 0 && millis() < lock)
-    {
-        char c = serialGPS.read();
-        gps.encode(c);
-#ifdef DEBUG
-        Serial.print(c);
-#endif
-    }
-}
-
-int getGPS()
-{
-    Serial.println("GPS-loop");
-    unsigned long time = millis() + 1200;
-    while (!gps_valid() && time > millis())
-        gps_loop();
-
-    Serial.flush();
-    Serial.print("GPS-end: ");
-
-    if (!gps_valid()) // no GPS
-    {
-        Serial.println("no fix");
-        return 0;
-    }
-    if (gps_geo()) // Geofence
-    {
-        Serial.println("geofence");
-        return 3;
-    }
-    if (!gps_moved(GPS_MOVE_DIST)) // no movement
-    {
-        Serial.println("no movement");
-        Serial.println("sending anyway");
-        return 1;
-        // return 2;
-    }
-
-    Serial.println("ok");
-    return 1; // GPS ok
-}
-
-void updateGPS(uint16_t counter)
-{
-    setup_gps();
-    int gpsStatus = getGPS();
-#ifdef AXP
-    if (gpsStatus == 0)
-        // Increase voltage for GPS to get a fix
-        axp_gps(1);
-    else
-        // Reduce voltage for GPS to save power
-        axp_gps(2);
-#endif
-
-    if (gpsStatus == 1)
-    {
-        // Set Time from GPS data
-        setTime(
-            gps.time.hour(),
-            gps.time.minute(),
-            gps.time.second(),
-            gps.date.day(),
-            gps.date.month(),
-            gps.date.year());
-        // GPS time is UTC; the device keeps UTC (the web UI shows local time)
-
-        String gpsPayload =
-            "{\"latitude\": " + String(gps.location.lat()) +
-            ", \"longitude\": " + String(gps.location.lng()) +
-            ", \"altitude\": " + String(gps.altitude.meters()) +
-            ", \"speed\": " + String(gps.speed.kmph()) +
-            "}";
-        handlePayloadAndQueueUplink<gpsStruct>(gpsPayload.c_str());
-    }
-    else
-    {
-        Serial.println("No GPS");
-    }
-}
-
-bool gps_valid()
-{
-    if (gps.location.isValid() && gps.hdop.isValid() && gps.altitude.isValid() && gps.location.age() <= 1200 && gps.hdop.age() <= 1200 && gps.altitude.age() <= 1200)
-        return true;
-    else
-        return false;
-}
-
-SLEEP_VAR double last_lat;
-SLEEP_VAR double last_lng;
-bool gps_moved(int meter)
-{
-    if (gps.distanceBetween(gps.location.lat(), gps.location.lng(), last_lat, last_lng) < meter)
-        return false;
-    else
-    {
-        last_lat = gps.location.lat();
-        last_lng = gps.location.lng();
-        return true;
-    }
-}
-
-uint8_t gps_geo()
-{
-    for (int i = 0; i < (sizeof(geofence) / sizeof(Geofence)); i++)
-    {
-        if (gps.distanceBetween(gps.location.lat(), gps.location.lng(), geofence[i].lat, geofence[i].lng) < geofence[i].radius)
-        {
+    for (size_t i = 0; i < sizeof(geofence) / sizeof(Geofence); i++)
+        if (TinyGPSPlus::distanceBetween(lat, lng, geofence[i].lat, geofence[i].lng) < geofence[i].radius)
             return i + 1;
-        }
-    }
     return 0;
 }
+
+// Set the device clock from GPS (UTC) when it is off by more than 2 s.
+static bool syncClock()
+{
+    if (!gps.date.isValid() || !gps.time.isValid() || gps.time.age() > 1500 || gps.date.year() < 2021)
+        return false;
+    tmElements_t tm;
+    tm.Year = CalendarYrToTm(gps.date.year());
+    tm.Month = gps.date.month();
+    tm.Day = gps.date.day();
+    tm.Hour = gps.time.hour();
+    tm.Minute = gps.time.minute();
+    tm.Second = gps.time.second();
+    time_t utc = makeTime(tm) + gps.time.age() / 1000;
+    if (labs((long)(now() - utc)) > 2)
+    {
+        setTime(utc);
+        Serial.printf("GPS: clock set to %lu (UTC)\n", (unsigned long)utc);
+    }
+    return true;
+}
+
+static void queuePositionUplink(const GpsStatus &s)
+{
+    if (inGeofence(s.lat, s.lng))
+        return;
+    // 6 decimals (~0.1 m); String(double) would round to 2 (~1 km)
+    String payload = "{\"latitude\": " + String(s.lat, 6) +
+                     ", \"longitude\": " + String(s.lng, 6) +
+                     ", \"altitude\": " + String(s.altM, 1) +
+                     ", \"speed\": " + String(s.speedKmh, 1) + "}";
+    handlePayloadAndQueueUplink<gpsStruct>(payload.c_str());
+}
+
+static void gpsTask(void *)
+{
+    uint32_t lastUpdate = 0, lastChars = 0, lastCharsMs = 0, lastUplink = 0;
+    while (true)
+    {
+        while (serialGPS.available() > 0)
+            gps.encode(serialGPS.read());
+
+        uint32_t nowMs = millis();
+        if (nowMs - lastUpdate >= 1000)
+        {
+            lastUpdate = nowMs;
+            if (gps.charsProcessed() != lastChars)
+            {
+                lastChars = gps.charsProcessed();
+                lastCharsMs = nowMs;
+            }
+
+            GpsStatus s = getGpsStatus();
+            s.present = lastCharsMs && nowMs - lastCharsMs < 5000;
+            s.fix = gps.location.isValid() && gps.location.age() < GPS_FIX_MAX_AGE_MS;
+            if (s.fix)
+            {
+                s.lat = gps.location.lat();
+                s.lng = gps.location.lng();
+                s.altM = gps.altitude.isValid() ? gps.altitude.meters() : NAN;
+                s.speedKmh = gps.speed.isValid() ? gps.speed.kmph() : NAN;
+                s.courseDeg = gps.course.isValid() ? gps.course.deg() : NAN;
+                s.lastFixMs = nowMs - gps.location.age();
+            }
+            s.satellites = gps.satellites.isValid() ? gps.satellites.value() : 0;
+            s.hdop = gps.hdop.isValid() ? gps.hdop.hdop() : NAN;
+            s.charsProcessed = gps.charsProcessed();
+            s.sentencesWithFix = gps.sentencesWithFix();
+            s.failedChecksums = gps.failedChecksum();
+            if (syncClock())
+                s.clockSynced = true;
+            if (s.fix)
+                s.lastFixTime = deviceTimeOrZero();
+
+            taskENTER_CRITICAL(&gpsMux);
+            snapshot = s;
+            taskEXIT_CRITICAL(&gpsMux);
+
+            if (s.fix && (lastUplink == 0 || nowMs - lastUplink >= GPS_UPLINK_INTERVAL_S * 1000UL))
+            {
+                lastUplink = nowMs;
+                queuePositionUplink(s);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(50)); // 9600 baud = ~960 B/s; the UART buffer holds far more than 50 ms
+    }
+}
+
+void initGps()
+{
+#ifdef AXP
+    axp_gps(1); // T-Beam: GPS supply from the PMU (3.0 V)
+#endif
+    gpio_hold_dis((gpio_num_t)GPS_TX); // older firmware held this pin to power the module down
+    serialGPS.setRxBufferSize(1024);
+    serialGPS.begin(GPS_BAUD, SERIAL_8N1, GPS_RX, GPS_TX);
+    xTaskCreatePinnedToCore(gpsTask, "GPS Task", 4096, NULL, 1, &GpsTask, 1);
+    Serial.printf("GPS: UART RX %d TX %d @ %d baud\n", GPS_RX, GPS_TX, GPS_BAUD);
+}
+
+TaskHandle_t gpsTaskHandle() { return GpsTask; }
+
+#endif // HAS_GPS

@@ -7,7 +7,7 @@
 // (Settings), clients must log in with the same user/password as the web UI.
 //
 // Published by the device (<prefix> = Settings > MQTT, default "ludwig"):
-//   <prefix>/status/lora|system|tasks|registry   same documents as GET /api/status/...
+//   <prefix>/status/lora|gps|system|tasks|registry   same documents as GET /api/status/...
 //   <prefix>/lora/event                          {uptimeMs, time, event, state}
 //   <prefix>/lora/uplink, <prefix>/lora/downlink {fPort, bytes[], uptimeMs, time}
 //   cmnd/<tasmota-topic>/time                    UTC epoch to registered Tasmota nodes

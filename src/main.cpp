@@ -184,7 +184,6 @@ void setup()
   axp_print();
   delay(3000);
   setup_axp();
-  end_gps();
 #endif // BOARD_TBEAM
 
 #ifdef USE_RTC
@@ -220,6 +219,9 @@ void setup()
 #ifndef BOARD_DEV
   initRadioLib(); // board init (display, serial header) before WiFi so the IP can be shown
 #endif
+#ifdef HAS_GPS
+  initGps();
+#endif
   initWiFi();
   initWeb();
   initMqtt();
@@ -237,9 +239,8 @@ void statusTask(void *parameter)
   // Housekeeping on independent schedules (seconds since boot):
   //  - WiFi client registry every 30 s
   //  - MQTT status every Settings > MQTT > status interval (0 = off)
-  //  - GPS fix and Tasmota time sync every 180 s
-  uint32_t lastRegistry = 0, lastStatus = 0, lastGps = 0;
-  uint16_t counter = 0;
+  //  - Tasmota time sync every 180 s (GPS runs in its own task, gps.cpp)
+  uint32_t lastRegistry = 0, lastStatus = 0, lastTimeSync = 0;
   bool first = true;
 
   while (true)
@@ -259,12 +260,9 @@ void statusTask(void *parameter)
       publishStatusMessage();
     }
 
-    if (first || nowS - lastGps >= 180)
+    if (first || nowS - lastTimeSync >= 180)
     {
-      lastGps = nowS;
-#ifdef HAS_GPS
-      updateGPS(counter++);
-#endif // HAS_GPS
+      lastTimeSync = nowS;
       updateNodeTime();
     }
 

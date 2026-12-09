@@ -137,6 +137,7 @@ void publishStatusMessage()
     };
     static const Part parts[] = {
         {"status/lora", [](DynamicJsonDocument &d) { addEnvelope(d.to<JsonObject>()); loraStatusJson(d.createNestedObject("lora")); }},
+        {"status/gps", [](DynamicJsonDocument &d) { JsonObject o = d.to<JsonObject>(); addEnvelope(o); gpsStatusJson(o); }},
         {"status/system", [](DynamicJsonDocument &d) { addEnvelope(d.to<JsonObject>()); systemStatusJson(d.createNestedObject("system")); }},
         {"status/tasks", [](DynamicJsonDocument &d) { addEnvelope(d.to<JsonObject>()); tasksStatusJson(d.createNestedArray("tasks")); }},
         {"status/registry", [](DynamicJsonDocument &d) { addEnvelope(d.to<JsonObject>()); registryStatusJson(d.createNestedObject("registry")); }},

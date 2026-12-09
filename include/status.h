@@ -18,7 +18,9 @@ void loraStatusJson(JsonObject out);
 void systemStatusJson(JsonObject out);
 void tasksStatusJson(JsonArray out);
 void registryStatusJson(JsonObject out);
-// {time, uptimeMs, lora, system, tasks, registry}
+// Writes parent["gps"]: the GPS status, or null on boards without GPS (HAS_GPS)
+void gpsStatusJson(JsonObject parent);
+// {time, uptimeMs, lora, gps, system, tasks, registry}
 void fullStatusJson(JsonObject out);
 
 // One up/downlink in the shape used everywhere: {fPort, bytes[], uptimeMs, time}
