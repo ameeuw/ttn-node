@@ -97,8 +97,7 @@ void updateGPS(uint16_t counter)
             gps.date.day(),
             gps.date.month(),
             gps.date.year());
-        // Adjust to Time Zone time by offset value
-        adjustTime(UTC_OFFSET * SECS_PER_HOUR);
+        // GPS time is UTC; the device keeps UTC (the web UI shows local time)
 
         String gpsPayload =
             "{\"latitude\": " + String(gps.location.lat()) +

@@ -32,18 +32,14 @@ void updateClientRegistry()
             esp_ip4addr_ntoa(&station.ip, ipBuf, sizeof(ipBuf));
             String ip = ipBuf;
 
-            if (clientRegistry.find(mac.c_str()) != clientRegistry.end())
+            xSemaphoreTake(registryLock, portMAX_DELAY);
+            if (clientRegistry.find(mac) == clientRegistry.end())
             {
-            }
-            else
-            {
-
                 Serial.printf("Adding node %s (IP: %s) to registry\n", mac.c_str(), ip.c_str());
                 String hostname = "http://" + ip;
-                String topic = hostname;
-                tasmotaNode node = {hostname, ip, topic};
-                clientRegistry[mac.c_str()] = node;
+                clientRegistry[mac] = {hostname, ip, hostname};
             }
+            xSemaphoreGive(registryLock);
         }
     }
 }

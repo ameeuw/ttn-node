@@ -14,7 +14,7 @@ void initTasks(void)
       10000,         /* Stack size in words. */
       NULL,          /* Parameter passed as input of the task */
       1,             /* Priority of the task. */
-      NULL,          /* Task handle. */
+      &StatusTask,   /* Task handle. */
       1              /* Pinned CPU core. */
   );
 }
@@ -140,9 +140,9 @@ static void initWiFi()
   const char *apPassword = nodeConfig.apPassword.length() ? nodeConfig.apPassword.c_str() : NULL;
   if (!apPassword)
     Serial.println(F("WARNING: access point is open (no password configured)"));
-  // Channel 6: allowed under ESP-IDF 5's default "world" country code (1-11); channel 12,
-  // used before, makes softAP() fail. In AP+STA mode the AP follows the station's channel.
-  WiFi.softAP(nodeConfig.apSsid.c_str(), apPassword, 6, false, 10);
+  // Channels 1-11 only: ESP-IDF 5's default "world" country code rejects 12/13 (softAP()
+  // then fails). In AP+STA mode the AP follows the station's channel.
+  WiFi.softAP(nodeConfig.apSsid.c_str(), apPassword, nodeConfig.apChannel, false, 10);
   Serial.printf("WiFi AP '%s' at %s\n", nodeConfig.apSsid.c_str(), WiFi.softAPIP().toString().c_str());
 
   if (sta)
@@ -234,24 +234,41 @@ void loop()
 
 void statusTask(void *parameter)
 {
-  const TickType_t xDelay = 30000 / portTICK_PERIOD_MS;
+  // Housekeeping on independent schedules (seconds since boot):
+  //  - WiFi client registry every 30 s
+  //  - MQTT status every Settings > MQTT > status interval (0 = off)
+  //  - GPS fix and Tasmota time sync every 180 s
+  uint32_t lastRegistry = 0, lastStatus = 0, lastGps = 0;
   uint16_t counter = 0;
+  bool first = true;
 
   while (true)
   {
-    updateClientRegistry();
-    publishStatusMessage();
+    uint32_t nowS = millis() / 1000;
 
-    if (counter % 6 == 0)
+    if (first || nowS - lastRegistry >= 30)
     {
-#ifdef HAS_GPS
-      updateGPS(counter);
-#endif // HAS_GPS
+      lastRegistry = nowS;
+      updateClientRegistry();
+    }
 
+    uint32_t interval = nodeConfig.statusIntervalS;
+    if (interval && (first || nowS - lastStatus >= interval))
+    {
+      lastStatus = nowS;
+      publishStatusMessage();
+    }
+
+    if (first || nowS - lastGps >= 180)
+    {
+      lastGps = nowS;
+#ifdef HAS_GPS
+      updateGPS(counter++);
+#endif // HAS_GPS
       updateNodeTime();
     }
-    counter++;
 
-    vTaskDelay(xDelay);
+    first = false;
+    vTaskDelay(pdMS_TO_TICKS(1000));
   }
 }

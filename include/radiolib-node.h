@@ -117,9 +117,12 @@ struct LoraStats
     uint8_t dataRate;
     int16_t lastState;     // last RadioLib status code
     uint32_t joinAttempts;
-    float lastRssi;        // of the last received downlink
+    float lastRssi;            // of the last received downlink
     float lastSnr;
-    uint32_t lastUplinkMs; // millis() of the last uplink, 0 = none
+    uint32_t lastUplinkMs;     // millis() of the last uplink, 0 = none
+    time_t lastUplinkTime;     // UTC, 0 = unknown
+    uint32_t lastDownlinkMs;   // millis() of the last downlink, 0 = none
+    time_t lastDownlinkTime;   // UTC, 0 = unknown
 };
 
 extern volatile bool joined;
@@ -136,6 +139,6 @@ void processDownlink(uint32_t timestamp, uint8_t fPort, uint8_t *data, uint8_t d
 void loraRequestRejoin(void);                                           // forget session, join again
 bool loraQueueUplink(uint8_t fPort, const uint8_t *data, size_t length); // front of uplinkQueue
 void clearLoraPersistence(void);                                        // erase saved nonces + session
-void getLoraEventsJson(JsonArray out);                                  // newest first
+void getLoraEventsJson(JsonArray out);                                  // newest first: {uptimeMs, time, event, state}
 
 #endif // RADIOLIB_NODE_H_

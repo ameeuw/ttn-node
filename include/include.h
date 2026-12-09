@@ -65,6 +65,7 @@
 #include "radiolib-helpers.h"
 #include "mqtt.h"
 #include "config.h"
+#include "status.h"
 #include "web.h"
 
 #endif

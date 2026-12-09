@@ -19,7 +19,6 @@ extern Air530Class serialGPS;
 extern HardwareSerial serialGPS;
 #endif
 
-#define UTC_OFFSET 1 // Central European Time
 
 #ifndef GPS_RX // board files may override (ESP32-side UART pins)
 #define GPS_RX 34

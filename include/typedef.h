@@ -111,6 +111,7 @@ private:
     static const int capacity = 10;
     linkMessage buffer[capacity] = {};
     uint32_t stamp[capacity] = {}; // millis() when added
+    time_t utc[capacity] = {};     // UTC when added, 0 = clock not set
     int head = 0;
     int tail = 0;
     bool full = false;
@@ -124,7 +125,7 @@ private:
     }
 
 public:
-    void add(const linkMessage &message)
+    void add(const linkMessage &message, time_t utcNow)
     {
         uint8_t *copy = (uint8_t *)pvPortMalloc(message.length ? message.length : 1);
         if (copy == NULL)
@@ -137,6 +138,7 @@ public:
         buffer[tail].length = message.length;
         buffer[tail].data = copy;
         stamp[tail] = millis();
+        utc[tail] = utcNow;
         tail = (tail + 1) % capacity;
         if (full)
             head = (head + 1) % capacity;
@@ -144,28 +146,19 @@ public:
         xSemaphoreGive(lock);
     }
 
-    // Oldest first: [{fPort, length, bytes[], ms}]
-    void toJson(JsonArray out)
+    // Oldest first. `fn(JsonObject, fPort, data, length, uptimeMs, time)` writes one item
+    // (status.cpp linkMessageJson), keeping REST and MQTT in the same shape.
+    template <typename F>
+    void toJson(JsonArray out, F fn)
     {
         xSemaphoreTake(lock, portMAX_DELAY);
         int count = sizeUnlocked();
         for (int i = 0; i < count; i++)
         {
             int index = (head + i) % capacity;
-            JsonObject msg = out.createNestedObject();
-            msg["fPort"] = buffer[index].fport;
-            msg["length"] = buffer[index].length;
-            msg["ms"] = stamp[index];
-            JsonArray bytes = msg.createNestedArray("bytes");
-            for (uint8_t j = 0; j < buffer[index].length; j++)
-                bytes.add(buffer[index].data[j]);
+            fn(out.createNestedObject(), buffer[index].fport, buffer[index].data, buffer[index].length, stamp[index], utc[index]);
         }
         xSemaphoreGive(lock);
-    }
-
-    void getLoraStatusJson(DynamicJsonDocument &doc)
-    {
-        toJson(doc["lora"]["uplink"].createNestedArray("last"));
     }
 
     int size()

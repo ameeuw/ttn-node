@@ -35,8 +35,6 @@ const STATUS = {
   [-1120]: "saved session discarded",
 };
 
-const CHIP = { 1: "ESP32", 2: "ESP32-S2", 5: "ESP32-C3", 9: "ESP32-S3", 12: "ESP32-C2", 13: "ESP32-C6", 16: "ESP32-H2", 18: "ESP32-P4" };
-const RESET = { 1: "power on", 2: "external pin", 3: "software", 4: "panic", 5: "interrupt WDT", 6: "task WDT", 7: "other WDT", 8: "deep sleep", 9: "brownout", 10: "SDIO", 11: "USB", 12: "JTAG", 13: "eFuse error", 14: "power glitch", 15: "CPU lock-up" };
 // EU868 data rates
 const DR = ["SF12", "SF11", "SF10", "SF9", "SF8", "SF7", "SF7 250k", "FSK"];
 
@@ -64,14 +62,15 @@ window.app = () => ({
   toast: { text: "", error: false },
 
   lora: {},
-  uptimeMs: 0, // device millis() at the last /status/lora, for "x ago"
+  uptimeMs: 0, // device millis() at the last status response, for "x ago"
+  deviceTime: null, // UTC seconds or null (clock not set)
   system: {},
   tasks: [],
   registry: [],
   uplinks: [],
   downlinks: [],
   config: {},
-  form: { wifi: {}, lora: {} },
+  form: { wifi: {}, lora: {}, mqtt: {}, auth: {} },
   rebootRequired: false,
   uplink: { fPort: 1, hex: "01" },
 
@@ -90,22 +89,26 @@ window.app = () => ({
 
   async refresh() {
     try {
-      const status = await api("/status/lora");
-      this.lora = status.lora;
-      this.uptimeMs = status.lora.uptimeMs;
-      if (this.tab === "lora") {
-        this.uplinks = (await api("/lora/lastUplinks")).last || [];
-        this.downlinks = (await api("/lora/lastDownlinks")).last || [];
-      }
       if (this.tab === "system") {
-        this.system = await api("/status/system");
-        const tasks = await api("/status/task");
-        this.tasks = Object.values(tasks.tasks || {}).sort((a, b) => a.stack - b.stack);
-        const reg = (await api("/status/registry")).registry || {};
+        const s = await api("/api/status");
+        this.uptimeMs = s.uptimeMs;
+        this.deviceTime = s.time;
+        this.lora = s.lora;
+        this.system = s.system;
+        this.tasks = s.tasks.slice().sort((a, b) => a.stackFree - b.stackFree);
         this.registry = [
-          ...Object.entries(reg.client || {}).map(([mac, r]) => ({ type: "http", mac, ...r })),
-          ...Object.entries(reg.tasmota || {}).map(([mac, r]) => ({ type: "tasmota", mac, ...r })),
+          ...s.registry.clients.map((r) => ({ type: "http", ...r })),
+          ...s.registry.tasmota.map((r) => ({ type: "tasmota", ...r })),
         ];
+      } else {
+        const s = await api("/api/status/lora");
+        this.uptimeMs = s.uptimeMs;
+        this.deviceTime = s.time;
+        this.lora = s.lora;
+      }
+      if (this.tab === "lora") {
+        this.uplinks = (await api("/api/lora/uplinks")).items;
+        this.downlinks = (await api("/api/lora/downlinks")).items;
       }
       this.online = true;
     } catch (e) {
@@ -116,9 +119,12 @@ window.app = () => ({
   async loadConfig() {
     try {
       this.config = await api("/api/config");
+      const c = this.config;
       this.form = {
-        wifi: { apSsid: this.config.wifi.apSsid, apPassword: "", apOpen: false, staSsid: this.config.wifi.staSsid, staPassword: "", hostname: this.config.wifi.hostname },
-        lora: { joinEui: this.config.lora.joinEui, devEui: this.config.lora.devEui, appKey: "", nwkKey: "", version: this.config.lora.version, uplinkInterval: this.config.lora.uplinkInterval, adr: this.config.lora.adr },
+        wifi: { apSsid: c.wifi.apSsid, apPassword: "", apOpen: false, apChannel: c.wifi.apChannel, staSsid: c.wifi.staSsid, staPassword: "", hostname: c.wifi.hostname },
+        lora: { joinEui: c.lora.joinEui, devEui: c.lora.devEui, appKey: "", nwkKey: "", version: c.lora.version, uplinkInterval: c.lora.uplinkInterval, adr: c.lora.adr },
+        mqtt: { prefix: c.mqtt.prefix, statusInterval: c.mqtt.statusInterval },
+        auth: { user: c.auth.user, password: "", password2: "", disable: false },
       };
     } catch (e) {
       this.notify(`Loading settings failed: ${e.message}`, true);
@@ -154,7 +160,13 @@ window.app = () => ({
     const f = this.form[section];
     const body = {};
     if (section === "wifi") {
-      body.wifi = { apSsid: f.apSsid, staSsid: f.staSsid, hostname: f.hostname, apPassword: f.apPassword, staPassword: f.staPassword, apOpen: f.apOpen };
+      body.wifi = { apSsid: f.apSsid, apChannel: f.apChannel, staSsid: f.staSsid, hostname: f.hostname, apPassword: f.apPassword, staPassword: f.staPassword, apOpen: f.apOpen };
+    } else if (section === "mqtt") {
+      body.mqtt = { prefix: f.prefix, statusInterval: f.statusInterval };
+    } else if (section === "auth") {
+      if (!f.disable && f.password !== f.password2) return this.notify("Passwords do not match", true);
+      if (!f.disable && !f.password && !this.config.auth.enabled) return this.notify("Enter a password to enable authentication", true);
+      body.auth = f.disable ? { disable: true } : { user: f.user, password: f.password };
     } else {
       body.lora = { joinEui: f.joinEui, devEui: f.devEui, appKey: f.appKey, uplinkInterval: f.uplinkInterval, adr: f.adr };
       if (f.version === "1.1") body.lora.nwkKey = f.nwkKey;
@@ -172,18 +184,21 @@ window.app = () => ({
     return this.run(() => post("/api/reboot"), "Rebooting… the page reconnects automatically").then(() => (this.rebootRequired = false));
   },
   setTime() {
-    // The device keeps local time (as before): UTC timestamp minus the browser's offset.
-    const d = new Date();
-    const local = Math.round(d.getTime() / 1000) - d.getTimezoneOffset() * 60;
-    return this.run(() => fetch(`/command?cmd=CMD_SET_TIME&param=${local}`).then((r) => { if (!r.ok) throw new Error("set time failed"); }), "Time set").then(() => this.refresh());
+    // The device keeps UTC; the UI shows local time.
+    return this.run(() => post("/api/time", { time: Math.round(Date.now() / 1000) }), "Time set").then(() => this.refresh());
   },
 
   // ---- view helpers ----
   statusName: (s) => STATUS[s] || "",
   hex: (bytes) => (bytes || []).map((b) => b.toString(16).padStart(2, "0")).join(" "),
+  // Relative time from a device uptimeMs stamp (works without a set clock).
   ago(ms) {
     if (!ms || !this.uptimeMs) return "-";
-    return `${duration(this.uptimeMs - ms)} ago`;
+    return `${duration(Math.max(0, this.uptimeMs - ms))} ago`;
+  },
+  // Absolute local time from a UTC stamp, or "" if the device clock was not set.
+  localTime(t) {
+    return t ? new Date(t * 1000).toLocaleString() : "";
   },
   decode(m) {
     try {
@@ -195,33 +210,36 @@ window.app = () => ({
   },
   loraCards() {
     const l = this.lora;
+    if (!l.fCnt) return [];
     return [
-      { label: "Session", value: l.joined ? "joined" : "not joined", hint: l.joined ? `DevAddr ${(l.devAddr || "").toUpperCase().padStart(8, "0")}` : `${l.joinAttempts || 0} join attempts` },
-      { label: "Data rate", value: l.dataRate !== undefined ? `DR${l.dataRate}` : "-", hint: DR[l.dataRate] || "" },
-      { label: "Frame counters", value: `↑ ${l.up ?? "-"}  ↓ ${l.down ?? "-"}`, hint: l.lastUplinkMs ? `last uplink ${this.ago(l.lastUplinkMs)}` : "no uplink yet" },
-      { label: "Last downlink", value: l.rssi ? `${l.rssi.toFixed(0)} dBm` : "-", hint: l.rssi ? `SNR ${l.snr.toFixed(1)} dB` : "" },
-      { label: "Uplink queue", value: `${l.uplink?.waiting ?? 0} waiting`, hint: `interval ${this.config.lora?.uplinkInterval ?? "-"} s` },
-      { label: "Last status", value: `${l.lastState ?? "-"}`, hint: STATUS[l.lastState] || "" },
+      { label: "Session", value: l.joined ? "joined" : l.running ? "not joined" : "LoRaWAN off", hint: l.joined ? `DevAddr ${l.devAddr}` : `${l.joinAttempts} join attempts` },
+      { label: "Data rate", value: l.dataRate !== null ? `DR${l.dataRate}` : "-", hint: l.dataRate !== null ? DR[l.dataRate] : "" },
+      { label: "Frame counters", value: `↑ ${l.fCnt.up}  ↓ ${l.fCnt.down}`, hint: l.lastUplink ? `last uplink ${this.ago(l.lastUplink.uptimeMs)}` : "no uplink yet" },
+      { label: "Last downlink", value: l.lastDownlink ? `${l.lastDownlink.rssi.toFixed(0)} dBm` : "-", hint: l.lastDownlink ? `SNR ${l.lastDownlink.snr.toFixed(1)} dB, ${this.ago(l.lastDownlink.uptimeMs)}` : "none yet" },
+      { label: "Queues", value: `↑ ${l.queue.uplink}  ↓ ${l.queue.downlink}`, hint: `uplink interval ${this.config.lora?.uplinkInterval ?? "-"} s` },
+      { label: "Last status", value: `${l.lastState}`, hint: STATUS[l.lastState] || "" },
       { label: "Activation", value: this.config.lora?.version ? `OTAA ${this.config.lora.version}` : "-", hint: this.config.lora ? `DevEUI ${this.config.lora.devEui}` : "" },
       { label: "ADR", value: this.config.lora?.adr ? "on" : "off", hint: "" },
     ];
   },
   systemCards() {
-    const s = this.system.system;
-    if (!s) return [];
+    const s = this.system;
+    if (!s.chip) return [];
     const pct = (a, b) => Math.round((a / b) * 100);
-    const used = s.heap.size - s.heap.free;
+    const m = s.memory;
+    const heapUsed = m.heap.size - m.heap.free;
+    const features = Object.entries(s.chip.features).filter(([, v]) => v).map(([k]) => k.toUpperCase()).join(", ");
     return [
-      { label: "Chip", value: CHIP[s.model] || `model ${s.model}`, hint: `${s.cores} cores, ${s.freq.cpu} MHz${s.features.psram ? ", PSRAM" : ""}` },
-      { label: "Uptime", value: duration(s.uptimeMs), hint: `last reset: ${RESET[s.resetReason] || s.resetReason}` },
-      { label: "WiFi (station)", value: s.wifi.staConnected ? s.wifi.ip : "not connected", hint: s.wifi.staConnected ? `${s.wifi.rssi} dBm, channel ${s.wifi.channel}` : this.config.wifi?.staSsid ? `SSID ${this.config.wifi.staSsid}` : "station mode off" },
-      { label: "WiFi (access point)", value: s.wifi.apIp, hint: `${this.config.wifi?.apSsid || ""}, ${s.wifi.apClients} clients` },
-      { label: "Heap", value: `${kb(used)} / ${kb(s.heap.size)}`, hint: `min free ${kb(s.heap.minFree)}`, pct: pct(used, s.heap.size) },
-      { label: "Program", value: `${kb(s.program.used)} / ${kb(s.program.size)}`, hint: "app partition", pct: pct(s.program.used, s.program.size) },
-      { label: "File system", value: `${kb(s.fs.used)} / ${kb(s.fs.size)}`, hint: "LittleFS (web UI)", pct: pct(s.fs.used, s.fs.size) },
-      s.psram?.size
-        ? { label: "PSRAM", value: `${kb(s.psram.size - s.psram.free)} / ${kb(s.psram.size)}`, hint: `flash ${kb(s.flash.size)}`, pct: pct(s.psram.size - s.psram.free, s.psram.size) }
-        : { label: "Flash", value: kb(s.flash.size), hint: `${s.flash.speed / 1e6} MHz` },
+      { label: "Chip", value: `${s.chip.model} rev ${s.chip.revision}`, hint: `${s.chip.cores} cores, ${s.chip.cpuMHz} MHz, ${features}` },
+      { label: "Uptime", value: duration(this.uptimeMs), hint: `last reset: ${s.reset.reason}${s.reset.wakeup ? `, wake-up: ${s.reset.wakeup}` : ""}` },
+      { label: "WiFi (station)", value: s.wifi.sta ? (s.wifi.sta.connected ? s.wifi.sta.ip : "not connected") : "off", hint: s.wifi.sta ? `${s.wifi.sta.ssid}${s.wifi.sta.connected ? `, ${s.wifi.sta.rssi} dBm` : ""}` : "no network configured" },
+      { label: "WiFi (access point)", value: s.wifi.ap.ip, hint: `${s.wifi.ap.ssid}, channel ${s.wifi.ap.channel}, ${s.wifi.ap.clients} clients` },
+      { label: "Heap (internal)", value: `${kb(heapUsed)} / ${kb(m.heap.size)}`, hint: `min free ${kb(m.heap.minFree)}`, pct: pct(heapUsed, m.heap.size) },
+      { label: "Program", value: `${kb(m.app.used)} / ${kb(m.app.size)}`, hint: "app partition", pct: pct(m.app.used, m.app.size) },
+      { label: "File system", value: `${kb(m.fs.used)} / ${kb(m.fs.size)}`, hint: "LittleFS (web UI)", pct: pct(m.fs.used, m.fs.size) },
+      m.psram
+        ? { label: "PSRAM", value: `${kb(m.psram.size - m.psram.free)} / ${kb(m.psram.size)}`, hint: `flash ${kb(m.flash.size)}, ${m.flash.speedMHz} MHz`, pct: pct(m.psram.size - m.psram.free, m.psram.size) }
+        : { label: "Flash", value: kb(m.flash.size), hint: `${m.flash.speedMHz} MHz` },
     ];
   },
 });

@@ -34,6 +34,7 @@ static const uint8_t appSKey[16] = {ABP_APPSKEY};
 struct LoraEvent
 {
     uint32_t ms;
+    time_t time; // UTC, 0 = clock not set
     char name[24];
     int16_t state;
 };
@@ -54,7 +55,8 @@ void getLoraEventsJson(JsonArray out)
     {
         const LoraEvent &e = copy[(count - 1 - i) % LORA_EVENT_LOG];
         JsonObject o = out.createNestedObject();
-        o["ms"] = e.ms;
+        o["uptimeMs"] = e.ms;
+        addTime(o, "time", e.time);
         o["event"] = (char *)e.name; // non-const: ArduinoJson copies it (the source is a stack copy)
         o["state"] = e.state;
     }
@@ -93,22 +95,26 @@ static void updateStats(int16_t state)
 
 static void publishLoraEvent(const char *event, int16_t state)
 {
+    uint32_t ms = millis();
+    time_t t = deviceTimeOrZero();
     taskENTER_CRITICAL(&eventMux);
     LoraEvent &e = eventLog[eventCount % LORA_EVENT_LOG];
-    e.ms = millis();
+    e.ms = ms;
+    e.time = t;
     strlcpy(e.name, event, sizeof(e.name));
     e.state = state;
     eventCount++;
     taskEXIT_CRITICAL(&eventMux);
 
     DynamicJsonDocument doc(256);
-    doc["timestamp"] = millis();
+    doc["uptimeMs"] = ms;
+    addTime(doc.as<JsonObject>(), "time", t);
     doc["event"] = event;
     doc["state"] = state;
     String message;
     serializeJson(doc, message);
     Serial.printf("[LoRaWAN] %s\n", message.c_str());
-    mqtt.publish("ludwig/lora/event", message);
+    mqttPublish("lora/event", message);
 }
 
 // ---------------------------------------------------------------------------
@@ -315,8 +321,11 @@ static void sendUplink(linkMessage *msg)
     }
 
     saveSession(); // persist frame counters
+    uint32_t ms = millis();
+    time_t t = deviceTimeOrZero();
     taskENTER_CRITICAL(&statsMux);
-    stats.lastUplinkMs = millis();
+    stats.lastUplinkMs = ms;
+    stats.lastUplinkTime = t;
     stats.dataRate = evUp.datarate;
     taskEXIT_CRITICAL(&statsMux);
 
@@ -329,6 +338,8 @@ static void sendUplink(linkMessage *msg)
         taskENTER_CRITICAL(&statsMux);
         stats.lastRssi = rssi;
         stats.lastSnr = snr;
+        stats.lastDownlinkMs = millis();
+        stats.lastDownlinkTime = deviceTimeOrZero();
         taskEXIT_CRITICAL(&statsMux);
         Serial.printf("[LoRaWAN] downlink in Rx%d: fPort %u, %u bytes, RSSI %.1f dBm, SNR %.1f dB\n",
                       state, evDown.fPort, (unsigned)downLen, rssi, snr);

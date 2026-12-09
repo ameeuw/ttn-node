@@ -93,7 +93,7 @@
             <tbody>
               <template x-for="(e, i) in lora.events || []" :key="i">
                 <tr>
-                  <td x-text="ago(e.ms)"></td>
+                  <td :title="localTime(e.time)" x-text="ago(e.uptimeMs)"></td>
                   <td x-text="e.event"></td>
                   <td><span x-text="e.state"></span> <span class="hint" x-text="statusName(e.state)"></span></td>
                 </tr>
@@ -111,7 +111,7 @@
                 <tbody>
                   <template x-for="(m, i) in list.rows.slice().reverse()" :key="i">
                     <tr>
-                      <td x-text="ago(m.ms)"></td>
+                      <td :title="localTime(m.time)" x-text="ago(m.uptimeMs)"></td>
                       <td x-text="m.fPort"></td>
                       <td class="break-all font-mono text-xs" x-text="hex(m.bytes)"></td>
                       <td><pre class="text-xs" x-text="decode(m)"></pre></td>
@@ -142,12 +142,13 @@
 
         <div class="card flex flex-wrap items-center gap-4">
           <div>
-            <div class="label">Device time</div>
-            <div class="font-mono" x-text="system.time ? new Date(system.time * 1000).toISOString().replace('T', ' ').slice(0, 19) : '-'"></div>
+            <div class="label">Device time (UTC)</div>
+            <div class="font-mono" x-text="deviceTime ? new Date(deviceTime * 1000).toISOString().replace('T', ' ').slice(0, 19) : 'not set'"></div>
+            <div class="hint" x-text="deviceTime ? 'local: ' + localTime(deviceTime) : ''"></div>
           </div>
           <div>
-            <div class="label">Browser time</div>
-            <div class="font-mono" x-text="new Date(now - new Date().getTimezoneOffset() * 60000).toISOString().replace('T', ' ').slice(0, 19)"></div>
+            <div class="label">Browser time (UTC)</div>
+            <div class="font-mono" x-text="new Date(now).toISOString().replace('T', ' ').slice(0, 19)"></div>
           </div>
           <button class="btn" @click="setTime()">Set device time from browser</button>
         </div>
@@ -159,7 +160,7 @@
               <thead><tr><th>name</th><th>free stack (bytes)</th><th>priority</th></tr></thead>
               <tbody>
                 <template x-for="t in tasks" :key="t.name">
-                  <tr><td x-text="t.name"></td><td x-text="t.stack"></td><td x-text="t.priority"></td></tr>
+                  <tr><td x-text="t.name"></td><td x-text="t.stackFree"></td><td x-text="t.priority"></td></tr>
                 </template>
               </tbody>
             </table>
@@ -189,7 +190,10 @@
         <div class="grid gap-4 lg:grid-cols-2">
           <form class="card space-y-3" @submit.prevent="saveConfig('wifi')">
             <h2>WiFi</h2>
-            <label class="field">Access point name<input x-model="form.wifi.apSsid" required maxlength="32" /></label>
+            <div class="flex gap-3">
+              <label class="field flex-1">Access point name<input x-model="form.wifi.apSsid" required maxlength="32" /></label>
+              <label class="field w-24">Channel<input type="number" min="1" max="11" x-model.number="form.wifi.apChannel" /></label>
+            </div>
             <label class="field">Access point password
               <input type="password" x-model="form.wifi.apPassword" minlength="8" maxlength="63"
                      :placeholder="config.wifi?.apPasswordSet ? 'unchanged' : 'none (open access point)'" />
@@ -232,9 +236,48 @@
           </form>
         </div>
 
+        <div class="grid gap-4 lg:grid-cols-2">
+          <form class="card space-y-3" @submit.prevent="saveConfig('mqtt')">
+            <h2>MQTT</h2>
+            <p class="hint">
+              The device runs an MQTT broker (TCP 1883, WebSocket 8080) and publishes
+              <span class="font-mono" x-text="(form.mqtt.prefix || '…') + '/status/lora'"></span>,
+              <span class="font-mono" x-text="(form.mqtt.prefix || '…') + '/lora/uplink'"></span>, … there.
+            </p>
+            <div class="flex gap-3">
+              <label class="field flex-1">Topic prefix<input x-model="form.mqtt.prefix" required maxlength="32" /></label>
+              <label class="field w-40">Status interval (s, 0 = off)<input type="number" min="0" max="86400" x-model.number="form.mqtt.statusInterval" /></label>
+            </div>
+            <button class="btn" :disabled="busy">Save MQTT</button>
+          </form>
+
+          <form class="card space-y-3" @submit.prevent="saveConfig('auth')">
+            <h2>Authentication</h2>
+            <p class="hint">
+              Protects this web UI, the API and the MQTT broker with one user and password
+              (HTTP Digest, so the password is not sent in clear text). Takes effect immediately;
+              MQTT clients such as Tasmota nodes then need the same credentials.
+            </p>
+            <p class="text-xs" :class="config.auth?.enabled ? 'text-green-600 dark:text-green-400' : 'text-amber-600 dark:text-amber-400'"
+               x-text="config.auth?.enabled ? 'Enabled for user ' + config.auth.user : 'Disabled: anyone on the network can use the UI and the broker'"></p>
+            <label class="field">User<input x-model="form.auth.user" required maxlength="32" autocomplete="username" /></label>
+            <div class="flex gap-3">
+              <label class="field flex-1">Password
+                <input type="password" x-model="form.auth.password" minlength="8" maxlength="64" autocomplete="new-password"
+                       :placeholder="config.auth?.enabled ? 'unchanged' : 'min. 8 characters'" />
+              </label>
+              <label class="field flex-1">Repeat<input type="password" x-model="form.auth.password2" autocomplete="new-password" /></label>
+            </div>
+            <label class="flex items-center gap-2" x-show="config.auth?.enabled">
+              <input type="checkbox" x-model="form.auth.disable" /> disable authentication
+            </label>
+            <button class="btn" :disabled="busy">Save authentication</button>
+          </form>
+        </div>
+
         <div class="card flex items-center gap-3">
           <button class="btn btn-warn" @click="reboot()">Reboot device</button>
-          <span class="hint">Interval and ADR apply immediately, everything else after a reboot.</span>
+          <span class="hint">Interval, ADR, MQTT and authentication apply immediately; WiFi and LoRaWAN credentials after a reboot.</span>
         </div>
       </section>
     </main>

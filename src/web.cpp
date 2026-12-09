@@ -1,16 +1,23 @@
 #include "web.h"
 #include "config.h"
+#include "status.h"
 #include <AsyncJson.h>
 
 static AsyncWebServer server(80);
 static DNSServer dnsServer;
+static AsyncAuthenticationMiddleware authMiddleware;
 static uint32_t rebootAtMs = 0; // 0 = no reboot scheduled
 
-static void sendJson(AsyncWebServerRequest *request, DynamicJsonDocument &doc, int code = 200)
+static void sendJson(AsyncWebServerRequest *request, JsonDocument &doc, int code = 200)
 {
     String body;
     serializeJson(doc, body);
     request->send(code, "application/json", body);
+}
+
+static void sendOk(AsyncWebServerRequest *request, bool rebootRequired = false)
+{
+    request->send(200, "application/json", rebootRequired ? "{\"ok\":true,\"rebootRequired\":true}" : "{\"ok\":true}");
 }
 
 static void sendError(AsyncWebServerRequest *request, int code, const String &message)
@@ -21,131 +28,120 @@ static void sendError(AsyncWebServerRequest *request, int code, const String &me
     sendJson(request, doc, code);
 }
 
-static void scheduleReboot()
-{
-    rebootAtMs = millis() + 1000; // let the HTTP response go out first
-}
+// Exact URI matching for every API route: a plain server.on("/api/status") also matches
+// "/api/status/<anything>" (prefix route) and would shadow the more specific routes.
+static AsyncURIMatcher exact(const char *uri) { return AsyncURIMatcher::exact(uri); }
 
-// GET handler that fills a document with one of the status builders (mqtt.cpp).
-// Exact URI matching for every API route: a plain server.on("/status") also matches
-// "/status/<anything>" (prefix route) and would shadow the more specific routes.
-static AsyncURIMatcher exact(const char *uri)
+static void get(const char *uri, size_t docSize, std::function<void(JsonObject)> fill)
 {
-    return AsyncURIMatcher::exact(uri);
-}
-
-static void onStatus(const char *uri, size_t size, void (*fill)(DynamicJsonDocument &))
-{
-    server.on(exact(uri), HTTP_GET, [size, fill](AsyncWebServerRequest *request)
+    server.on(exact(uri), HTTP_GET, [docSize, fill](AsyncWebServerRequest *request)
               {
-                  DynamicJsonDocument doc(size);
-                  fill(doc);
+                  DynamicJsonDocument doc(docSize);
+                  JsonObject root = doc.to<JsonObject>();
+                  fill(root);
                   sendJson(request, doc);
               });
 }
 
-static void addJsonPost(const char *uri, ArJsonRequestHandlerFunction fn)
+static void postJson(const char *uri, ArJsonRequestHandlerFunction fn)
 {
     auto *handler = new AsyncCallbackJsonWebHandler(exact(uri), fn, 2048);
     handler->setMethod(HTTP_POST);
     server.addHandler(handler);
 }
 
+void applyAuthConfig()
+{
+    xSemaphoreTake(configLock, portMAX_DELAY);
+    String user = nodeConfig.authUser, password = nodeConfig.authPassword;
+    xSemaphoreGive(configLock);
+    authMiddleware.setUsername(user.c_str());
+    authMiddleware.setPassword(password.c_str());
+    // Digest: the password never crosses the (unencrypted) network in clear text.
+    authMiddleware.setAuthType(password.length() ? AsyncAuthType::AUTH_DIGEST : AsyncAuthType::AUTH_NONE);
+    if (password.length())
+        authMiddleware.generateHash();
+}
+
 void initWeb()
 {
     dnsServer.start(53, "*", WiFi.softAPIP()); // captive portal for access-point clients
 
-    // --- status (also published to MQTT by the status task) ---
-    onStatus("/status", 8192, getStatusJson);
-    onStatus("/status/lora", 8192, getLoraStatusJson);
-    onStatus("/status/registry", 1024, getRegistryStatusJson);
-    onStatus("/status/task", 2048, getTaskStatusJson);
-    onStatus("/status/system", 1536, getSystemStatusJson);
-    server.on(exact("/lora/lastUplinks"), HTTP_GET, [](AsyncWebServerRequest *request)
-              {
-                  DynamicJsonDocument doc(8192);
-                  lastUplinks.toJson(doc.createNestedArray("last"));
-                  sendJson(request, doc);
-              });
-    server.on(exact("/lora/lastDownlinks"), HTTP_GET, [](AsyncWebServerRequest *request)
-              {
-                  DynamicJsonDocument doc(8192);
-                  lastDownlinks.toJson(doc.createNestedArray("last"));
-                  sendJson(request, doc);
-              });
+    authMiddleware.setRealm("ttn-node");
+    authMiddleware.setAuthFailureMessage("Authentication required");
+    applyAuthConfig();
+    server.addMiddleware(&authMiddleware); // everything: UI files and API
 
-    // --- configuration ---
-    server.on(exact("/api/config"), HTTP_GET, [](AsyncWebServerRequest *request)
-              {
-                  DynamicJsonDocument doc(1024);
-                  configToJson(doc.to<JsonObject>());
-                  sendJson(request, doc);
-              });
-    addJsonPost("/api/config", [](AsyncWebServerRequest *request, JsonVariant &json)
-                {
-                    String error;
-                    bool reboot = false;
-                    if (!json.is<JsonObject>())
-                        return sendError(request, 400, "expected a JSON object");
-                    if (!updateConfigFromJson(json.as<JsonObjectConst>(), error, reboot))
-                        return sendError(request, 400, error);
-                    DynamicJsonDocument doc(256);
-                    doc["ok"] = true;
-                    doc["rebootRequired"] = reboot;
-                    sendJson(request, doc);
-                });
-    server.on(exact("/api/reboot"), HTTP_POST, [](AsyncWebServerRequest *request)
-              {
-                  scheduleReboot();
-                  request->send(200, "application/json", "{\"ok\":true}");
-              });
+    // --- status ---
+    get("/api/status", 8192, fullStatusJson);
+    get("/api/status/lora", 4096, [](JsonObject o) { addEnvelope(o); loraStatusJson(o.createNestedObject("lora")); });
+    get("/api/status/system", 2048, [](JsonObject o) { addEnvelope(o); systemStatusJson(o.createNestedObject("system")); });
+    get("/api/status/tasks", 1024, [](JsonObject o) { addEnvelope(o); tasksStatusJson(o.createNestedArray("tasks")); });
+    get("/api/status/registry", 2048, [](JsonObject o) { addEnvelope(o); registryStatusJson(o.createNestedObject("registry")); });
 
-    // --- LoRaWAN control (executed by the LoRaWAN task) ---
+    // --- LoRaWAN ---
+    get("/api/lora/uplinks", 8192, [](JsonObject o) { addEnvelope(o); lastUplinks.toJson(o.createNestedArray("items"), linkMessageJson); });
+    get("/api/lora/downlinks", 8192, [](JsonObject o) { addEnvelope(o); lastDownlinks.toJson(o.createNestedArray("items"), linkMessageJson); });
     server.on(exact("/api/lora/rejoin"), HTTP_POST, [](AsyncWebServerRequest *request)
               {
                   if (RadioLibTask == NULL)
                       return sendError(request, 409, "LoRaWAN is not running");
                   loraRequestRejoin();
-                  request->send(200, "application/json", "{\"ok\":true}");
+                  sendOk(request);
               });
-    addJsonPost("/api/lora/uplink", [](AsyncWebServerRequest *request, JsonVariant &json)
-                {
-                    if (RadioLibTask == NULL)
-                        return sendError(request, 409, "LoRaWAN is not running");
-                    uint8_t fPort = json["fPort"] | 1;
-                    const char *hex = json["hex"] | "01";
-                    if (fPort < 1 || fPort > 223)
-                        return sendError(request, 400, "fPort: 1-223");
-                    uint8_t data[51]; // largest payload at DR0 in EU868
-                    size_t len = strlen(hex);
-                    if (len % 2 || len / 2 > sizeof(data))
-                        return sendError(request, 400, "hex: even number of hex digits, max 51 bytes");
-                    for (size_t i = 0; i < len / 2; i++)
-                    {
-                        char byte[3] = {hex[2 * i], hex[2 * i + 1], 0};
-                        char *end;
-                        data[i] = strtoul(byte, &end, 16);
-                        if (*end)
-                            return sendError(request, 400, "hex: invalid digit");
-                    }
-                    if (!loraQueueUplink(fPort, data, len / 2))
-                        return sendError(request, 503, "uplink queue full");
-                    request->send(200, "application/json", "{\"ok\":true,\"queued\":true}");
-                });
+    postJson("/api/lora/uplink", [](AsyncWebServerRequest *request, JsonVariant &json)
+             {
+                 if (RadioLibTask == NULL)
+                     return sendError(request, 409, "LoRaWAN is not running");
+                 int fPort = json["fPort"] | 1;
+                 const char *hex = json["hex"] | "01";
+                 if (fPort < 1 || fPort > 223)
+                     return sendError(request, 400, "fPort: 1-223");
+                 uint8_t data[51]; // largest payload at DR0 in EU868
+                 size_t len = strlen(hex);
+                 if (len % 2 || len / 2 > sizeof(data))
+                     return sendError(request, 400, "hex: even number of hex digits, max 51 bytes");
+                 for (size_t i = 0; i < len / 2; i++)
+                 {
+                     char byte[3] = {hex[2 * i], hex[2 * i + 1], 0};
+                     char *end;
+                     data[i] = strtoul(byte, &end, 16);
+                     if (*end)
+                         return sendError(request, 400, "hex: invalid digit");
+                 }
+                 if (!loraQueueUplink(fPort, data, len / 2))
+                     return sendError(request, 503, "uplink queue full");
+                 sendOk(request);
+             });
 
-    // --- legacy command endpoint (set time) ---
-    server.on(exact("/command"), HTTP_GET, [](AsyncWebServerRequest *request)
-              {
-                  if (!request->hasParam("cmd") || request->getParam("cmd")->value() != "CMD_SET_TIME" || !request->hasParam("param"))
-                      return request->send(400, "text/plain", "NO VALID CMD!");
-                  uint32_t timestamp = request->getParam("param")->value().toInt();
-                  Serial.printf("Setting time: %lu\n", (unsigned long)timestamp);
+    // --- configuration and device ---
+    get("/api/config", 1024, configToJson);
+    postJson("/api/config", [](AsyncWebServerRequest *request, JsonVariant &json)
+             {
+                 String error;
+                 bool reboot = false;
+                 if (!json.is<JsonObject>())
+                     return sendError(request, 400, "expected a JSON object");
+                 if (!updateConfigFromJson(json.as<JsonObjectConst>(), error, reboot))
+                     return sendError(request, 400, error);
+                 sendOk(request, reboot);
+             });
+    postJson("/api/time", [](AsyncWebServerRequest *request, JsonVariant &json)
+             {
+                 uint32_t t = json["time"] | 0;
+                 if (t < 1609459200UL) // 2021-01-01
+                     return sendError(request, 400, "time: UTC seconds since 1970");
 #ifdef USE_RTC
-                  rtc.adjust(DateTime(timestamp));
-#else
-                  setTime(timestamp);
+                 rtc.adjust(DateTime(t));
 #endif
-                  request->send(200, "text/plain", String(timestamp));
+                 setTime(t);
+                 Serial.printf("Clock set to %lu (UTC) via web\n", (unsigned long)t);
+                 sendOk(request);
+             });
+    server.on(exact("/api/reboot"), HTTP_POST, [](AsyncWebServerRequest *request)
+              {
+                  rebootAtMs = millis() + 1000; // let the response go out first
+                  sendOk(request);
               });
 
     // --- web UI (serveStatic picks <file>.gz automatically) ---
@@ -153,8 +149,7 @@ void initWeb()
 
     server.onNotFound([](AsyncWebServerRequest *request)
                       {
-                          String url = request->url();
-                          if (url.startsWith("/api/") || url.startsWith("/status") || url.startsWith("/lora/"))
+                          if (request->url().startsWith("/api/"))
                               return sendError(request, 404, "not found");
                           // Captive portal: send every other URL (OS connectivity checks etc.) to the UI.
                           // Clients on the access point get an absolute URL (their DNS points anywhere),

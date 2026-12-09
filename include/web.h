@@ -3,9 +3,23 @@
 
 #include "include.h"
 
-// HTTP server: static web UI from LittleFS (gzip), status/config REST API, captive portal.
+// HTTP server (port 80): web UI from LittleFS (gzip) and the REST API under /api.
+// All of it is behind HTTP Digest authentication when a password is set (Settings).
+//
+//   GET  /api/status                      {time, uptimeMs, lora, system, tasks, registry}
+//   GET  /api/status/lora|system|tasks|registry   {time, uptimeMs, <section>}
+//   GET  /api/lora/uplinks|downlinks      {time, uptimeMs, items: [{fPort, bytes[], uptimeMs, time}]}
+//   POST /api/lora/uplink   {fPort, hex}  queue an uplink
+//   POST /api/lora/rejoin                 forget the session, join again
+//   GET  /api/config                      settings without secrets
+//   POST /api/config        {wifi|lora|mqtt|auth: {...}}  partial update
+//   POST /api/time          {time}        set the clock (UTC seconds)
+//   POST /api/reboot
+// time = UTC seconds or null (clock not set), uptimeMs = millis(). Errors: {ok:false, error}.
 void initWeb();
 // Call from loop(): DNS for the captive portal, deferred reboot.
 void webLoop();
+// Apply the current authentication settings to the HTTP server (called after config changes).
+void applyAuthConfig();
 
 #endif

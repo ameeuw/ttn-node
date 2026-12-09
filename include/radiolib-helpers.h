@@ -23,6 +23,5 @@ void handleDownlinkMsgTask(void *parameter);
 // Called by the LoRaWAN task after an uplink was sent: history + MQTT.
 void reportUplink(const linkMessage *msg);
 
-extern PicoMQTT::Server mqtt;
 
 #endif // RADIOLIB_HELPERS_H_

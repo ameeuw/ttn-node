@@ -17,7 +17,7 @@ module.exports = (env, argv) => {
     entry: "./src/js/index.js",
     devServer: {
       port: 3000,
-      proxy: [{ context: ["/status", "/api", "/lora", "/command"], target: board, changeOrigin: true }],
+      proxy: [{ context: ["/api"], target: board, changeOrigin: true }],
     },
     module: {
       rules: [
