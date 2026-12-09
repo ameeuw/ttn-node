@@ -2,120 +2,241 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ESP32 Dashboard</title>
+    <title>ttn-node</title>
   </head>
 
   <body
-    x-data="{ page: 'ecommerce', 'loaded': true, 'darkMode': true, 'stickyMenu': false, 'sidebarToggle': false, 'scrollTop': false }"
-    x-init="
-         darkMode = JSON.parse(localStorage.getItem('darkMode'));
-         $watch('darkMode', value => localStorage.setItem('darkMode', JSON.stringify(value)))"
-    :class="{'dark text-bodydark bg-boxdark-2': darkMode === true}"
+    x-data="app()"
+    x-init="init()"
+    :class="dark ? 'dark bg-slate-900 text-slate-200' : 'bg-slate-100 text-slate-800'"
+    class="min-h-screen font-sans text-sm"
   >
-    <!-- ===== Preloader Start ===== -->
-    <include src="./partials/preloader.html"></include>
-    <!-- ===== Preloader End ===== -->
-
-    <!-- ===== Page Wrapper Start ===== -->
-    <div class="flex h-screen overflow-hidden">
-      <!-- ===== Sidebar Start ===== -->
-      <include src="./partials/sidebar.html"></include>
-      <!-- ===== Sidebar End ===== -->
-
-      <!-- ===== Content Area Start ===== -->
-      <div
-        class="relative flex flex-1 flex-col overflow-y-auto overflow-x-hidden"
-      >
-        <!-- ===== Header Start ===== -->
-        <include src="./partials/header.html" />
-        <!-- ===== Header End ===== -->
-
-        <!-- ===== Main Content Start ===== -->
-        <main>
-          <div class="mx-auto max-w-screen-2xl p-4 md:p-6 2xl:p-10">
-            <!-- ====== Cards Features Start -->
-            <div class="mt-4" x-data="{data: $store.featureCards}">
-              <include src="./partials/cards.html" />
-            </div>
-            <!-- ====== Cards Features End -->
-
-            <!-- ====== Cards Lora Start -->
-            <div class="mt-4" x-data="{data: $store.loraCards}">
-              <include src="./partials/cards.html" />
-            </div>
-            <!-- ====== Cards Lora End -->
-
-            <!-- ====== Cards Memory Start -->
-            <div class="mt-4" x-data="{data: $store.memoryCards}">
-              <include src="./partials/cards.html" />
-            </div>
-            <!-- ====== Cards Memory End -->
-
-            <div
-              class="mt-4 grid grid-cols-12 gap-4 md:mt-6 md:gap-6 2xl:mt-7.5 2xl:gap-7.5"
-            >
-              <!-- ====== Table HTTP Registry Start -->
-              <div class="col-span-12 xl:col-span-12">
-                <div
-                  x-data='{data: $store.clientRegistry, title: "HTTP Registry"}'
-                >
-                  <include src="./partials/table-01.html" />
-                </div>
-              </div>
-              <!-- ====== Table HTTP Registry End -->
-
-              <!-- ====== Table Tasmota Registry Start -->
-              <div class="col-span-12 xl:col-span-12">
-                <div
-                  x-data='{data: $store.tasmotaRegistry, title: "Tasmota Registry"}'
-                >
-                  <include src="./partials/table-01.html" />
-                </div>
-              </div>
-              <!-- ====== Table Tasmota Registry End -->
-
-              <!-- ====== Table Task Registry Start -->
-              <div class="col-span-12 xl:col-span-12">
-                <div
-                  x-data='{data: $store.taskRegistry, title: "Task Registry"}'
-                >
-                  <include src="./partials/table-01.html" />
-                </div>
-              </div>
-              <!-- ====== Table Task Registry End -->
-
-              <!-- ====== Table LoRa Uplinks Start -->
-              <div class="col-span-12 xl:col-span-12">
-                <div x-data='{data: $store.lastUplinks, title: "LoRa Uplinks"}'>
-                  <include src="./partials/table-01.html" />
-                </div>
-              </div>
-              <!-- ====== Table LoRa Uplinks End -->
-
-              <!-- ====== Chart One Start -->
-              <!-- <include src="./partials/chart-01.html" /> -->
-              <!-- ====== Chart One End -->
-
-              <!-- ====== Chart Two Start -->
-              <!-- <include src="./partials/chart-02.html" /> -->
-              <!-- ====== Chart Two End -->
-
-              <!-- ====== Chart Three Start -->
-              <!-- <include src="./partials/chart-03.html" /> -->
-              <!-- ====== Chart Three End -->
-
-              <!-- ====== Chat Card Start -->
-              <!-- <include src="./partials/chat.html" /> -->
-              <!-- ====== Chat Card End -->
-            </div>
-          </div>
-        </main>
-        <!-- ===== Main Content End ===== -->
+    <!-- Header -->
+    <header class="sticky top-0 z-10 border-b border-slate-300 bg-white/90 backdrop-blur dark:border-slate-700 dark:bg-slate-800/90">
+      <div class="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
+        <div class="flex items-baseline gap-2">
+          <span class="text-lg font-semibold">ttn-node</span>
+          <span class="text-slate-500" x-text="config.wifi?.hostname"></span>
+        </div>
+        <nav class="flex gap-1">
+          <template x-for="t in tabs" :key="t.id">
+            <button
+              class="rounded px-3 py-1.5"
+              :class="tab === t.id ? 'bg-blue-600 text-white' : 'hover:bg-slate-200 dark:hover:bg-slate-700'"
+              @click="tab = t.id; refresh()"
+              x-text="t.label"
+            ></button>
+          </template>
+        </nav>
+        <div class="ml-auto flex items-center gap-3">
+          <span
+            class="rounded-full px-2 py-0.5 text-xs font-medium"
+            :class="lora.joined ? 'bg-green-600/20 text-green-700 dark:text-green-400' : 'bg-amber-500/20 text-amber-700 dark:text-amber-400'"
+            x-text="lora.joined ? 'joined' : 'not joined'"
+          ></span>
+          <span class="text-xs" :class="online ? 'text-slate-500' : 'text-red-500'" x-text="online ? 'live' : 'offline'"></span>
+          <button class="text-xs text-slate-500 hover:underline" @click="dark = !dark" x-text="dark ? 'light' : 'dark'"></button>
+        </div>
       </div>
-      <!-- ===== Content Area End ===== -->
-    </div>
-    <!-- ===== Page Wrapper End ===== -->
+    </header>
+
+    <!-- Toast -->
+    <div
+      x-show="toast.text"
+      x-transition
+      class="fixed bottom-4 right-4 z-20 max-w-sm rounded px-4 py-2 shadow-lg"
+      :class="toast.error ? 'bg-red-600 text-white' : 'bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900'"
+      x-text="toast.text"
+    ></div>
+
+    <main class="mx-auto max-w-6xl space-y-4 p-4">
+      <!-- ================= LoRaWAN ================= -->
+      <section x-show="tab === 'lora'" class="space-y-4">
+        <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <template x-for="c in loraCards()" :key="c.label">
+            <div class="card">
+              <div class="label" x-text="c.label"></div>
+              <div class="value" x-text="c.value"></div>
+              <div class="hint" x-text="c.hint"></div>
+            </div>
+          </template>
+        </div>
+
+        <div class="grid gap-4 md:grid-cols-2">
+          <div class="card space-y-3">
+            <h2>Send uplink</h2>
+            <div class="flex flex-wrap items-end gap-2">
+              <label class="field w-20">fPort<input type="number" min="1" max="223" x-model.number="uplink.fPort" /></label>
+              <label class="field flex-1">Payload (hex)<input class="font-mono" x-model="uplink.hex" placeholder="01" /></label>
+              <button class="btn" :disabled="busy" @click="sendUplink()">Queue</button>
+            </div>
+            <p class="hint">
+              Goes to the front of the uplink queue and is sent when the LoRaWAN task is free
+              (duty cycle and the configured interval of <span x-text="config.lora?.uplinkInterval"></span>&nbsp;s apply).
+            </p>
+          </div>
+          <div class="card space-y-3">
+            <h2>Session</h2>
+            <p class="hint">
+              Rejoin forgets the current session (DevAddr, frame counters) and performs a new OTAA join.
+              The DevNonce counter is kept.
+            </p>
+            <button class="btn btn-warn" :disabled="busy" @click="rejoin()">Rejoin</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Events</h2>
+          <table>
+            <thead><tr><th>when</th><th>event</th><th>status</th></tr></thead>
+            <tbody>
+              <template x-for="(e, i) in lora.events || []" :key="i">
+                <tr>
+                  <td x-text="ago(e.ms)"></td>
+                  <td x-text="e.event"></td>
+                  <td><span x-text="e.state"></span> <span class="hint" x-text="statusName(e.state)"></span></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="grid gap-4 lg:grid-cols-2">
+          <template x-for="list in [{title: 'Last uplinks', rows: uplinks}, {title: 'Last downlinks', rows: downlinks}]" :key="list.title">
+            <div class="card">
+              <h2 x-text="list.title"></h2>
+              <table>
+                <thead><tr><th>when</th><th>fPort</th><th>bytes</th><th>decoded</th></tr></thead>
+                <tbody>
+                  <template x-for="(m, i) in list.rows.slice().reverse()" :key="i">
+                    <tr>
+                      <td x-text="ago(m.ms)"></td>
+                      <td x-text="m.fPort"></td>
+                      <td class="break-all font-mono text-xs" x-text="hex(m.bytes)"></td>
+                      <td><pre class="text-xs" x-text="decode(m)"></pre></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+              <p class="hint" x-show="!list.rows.length">none yet</p>
+            </div>
+          </template>
+        </div>
+      </section>
+
+      <!-- ================= System ================= -->
+      <section x-show="tab === 'system'" class="space-y-4">
+        <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <template x-for="c in systemCards()" :key="c.label">
+            <div class="card">
+              <div class="label" x-text="c.label"></div>
+              <div class="value" x-text="c.value"></div>
+              <div class="hint" x-text="c.hint"></div>
+              <div x-show="c.pct !== undefined" class="mt-2 h-1.5 rounded bg-slate-200 dark:bg-slate-700">
+                <div class="h-1.5 rounded bg-blue-600" :style="`width: ${c.pct}%`"></div>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <div class="card flex flex-wrap items-center gap-4">
+          <div>
+            <div class="label">Device time</div>
+            <div class="font-mono" x-text="system.time ? new Date(system.time * 1000).toISOString().replace('T', ' ').slice(0, 19) : '-'"></div>
+          </div>
+          <div>
+            <div class="label">Browser time</div>
+            <div class="font-mono" x-text="new Date(now - new Date().getTimezoneOffset() * 60000).toISOString().replace('T', ' ').slice(0, 19)"></div>
+          </div>
+          <button class="btn" @click="setTime()">Set device time from browser</button>
+        </div>
+
+        <div class="grid gap-4 lg:grid-cols-2">
+          <div class="card">
+            <h2>Tasks</h2>
+            <table>
+              <thead><tr><th>name</th><th>free stack (bytes)</th><th>priority</th></tr></thead>
+              <tbody>
+                <template x-for="t in tasks" :key="t.name">
+                  <tr><td x-text="t.name"></td><td x-text="t.stack"></td><td x-text="t.priority"></td></tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h2>Registered clients</h2>
+            <table>
+              <thead><tr><th>type</th><th>mac</th><th>ip</th><th>topic</th></tr></thead>
+              <tbody>
+                <template x-for="r in registry" :key="r.type + r.mac">
+                  <tr><td x-text="r.type"></td><td class="font-mono text-xs" x-text="r.mac"></td><td x-text="r.ip"></td><td x-text="r.topic"></td></tr>
+                </template>
+              </tbody>
+            </table>
+            <p class="hint" x-show="!registry.length">no WiFi/Tasmota clients registered</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= Settings ================= -->
+      <section x-show="tab === 'settings'" class="space-y-4">
+        <div x-show="rebootRequired" class="card flex flex-wrap items-center gap-3 border-amber-500">
+          <span>Saved. The new settings take effect after a reboot.</span>
+          <button class="btn btn-warn" @click="reboot()">Reboot now</button>
+        </div>
+
+        <div class="grid gap-4 lg:grid-cols-2">
+          <form class="card space-y-3" @submit.prevent="saveConfig('wifi')">
+            <h2>WiFi</h2>
+            <label class="field">Access point name<input x-model="form.wifi.apSsid" required maxlength="32" /></label>
+            <label class="field">Access point password
+              <input type="password" x-model="form.wifi.apPassword" minlength="8" maxlength="63"
+                     :placeholder="config.wifi?.apPasswordSet ? 'unchanged' : 'none (open access point)'" />
+            </label>
+            <label class="flex items-center gap-2" x-show="config.wifi?.apPasswordSet">
+              <input type="checkbox" x-model="form.wifi.apOpen" /> remove password (open access point)
+            </label>
+            <label class="field">Join network (SSID, empty = off)<input x-model="form.wifi.staSsid" maxlength="32" /></label>
+            <label class="field">Network password
+              <input type="password" x-model="form.wifi.staPassword" :placeholder="config.wifi?.staPasswordSet ? 'unchanged' : ''" />
+            </label>
+            <label class="field">Hostname (http://&lt;hostname&gt;.local)<input x-model="form.wifi.hostname" required maxlength="32" /></label>
+            <button class="btn" :disabled="busy">Save WiFi</button>
+          </form>
+
+          <form class="card space-y-3" @submit.prevent="saveConfig('lora')">
+            <h2>LoRaWAN (OTAA)</h2>
+            <p class="hint">Values as shown in the TTN console (msb). Keys are never shown; leave empty to keep them.</p>
+            <label class="field">JoinEUI (AppEUI)<input class="font-mono" x-model="form.lora.joinEui" pattern="[0-9A-Fa-f :\-]{16,23}" required /></label>
+            <label class="field">DevEUI<input class="font-mono" x-model="form.lora.devEui" pattern="[0-9A-Fa-f :\-]{16,23}" required /></label>
+            <label class="field">AppKey<input class="font-mono" type="password" x-model="form.lora.appKey" placeholder="unchanged" /></label>
+            <label class="field">LoRaWAN version
+              <select x-model="form.lora.version">
+                <option value="1.0.x">1.0.x (AppKey only)</option>
+                <option value="1.1">1.1 (AppKey + NwkKey)</option>
+              </select>
+            </label>
+            <label class="field" x-show="form.lora.version === '1.1'">NwkKey
+              <input class="font-mono" type="password" x-model="form.lora.nwkKey" :placeholder="config.lora?.nwkKeySet ? 'unchanged' : 'required for 1.1'" />
+            </label>
+            <div class="flex gap-3">
+              <label class="field flex-1">Uplink interval (s)<input type="number" min="30" max="86400" x-model.number="form.lora.uplinkInterval" /></label>
+              <label class="mt-5 flex items-center gap-2"><input type="checkbox" x-model="form.lora.adr" /> ADR</label>
+            </div>
+            <p class="hint text-amber-600 dark:text-amber-400">
+              Changing EUIs or keys erases the saved session and DevNonce counter. For LoRaWAN 1.0.4/1.1 devices,
+              reset the used DevNonces in the TTN console afterwards.
+            </p>
+            <button class="btn" :disabled="busy">Save LoRaWAN</button>
+          </form>
+        </div>
+
+        <div class="card flex items-center gap-3">
+          <button class="btn btn-warn" @click="reboot()">Reboot device</button>
+          <span class="hint">Interval and ADR apply immediately, everything else after a reboot.</span>
+        </div>
+      </section>
+    </main>
   </body>
 </html>

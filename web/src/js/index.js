@@ -1,429 +1,223 @@
-import "jsvectormap/dist/css/jsvectormap.css";
 import "../css/style.css";
-import "@material-design-icons/font/filled.css";
-import * as decoder from "../../../payload-formatters/dist/uplink-formatters";
-
 import Alpine from "alpinejs";
-import persist from "@alpinejs/persist";
-import chart01 from "./components/chart-01";
-import chart02 from "./components/chart-02";
-import chart03 from "./components/chart-03";
-import chart04 from "./components/chart-04";
-import mqtt from "mqtt"; // import namespace "mqtt"
+import { decodeUplink } from "../../../payload-formatters/dist/uplink-formatters";
 
-Alpine.plugin(persist);
+// During `npm start` the dev server proxies the API to the board (see webpack.config.js).
+const api = (path, options) =>
+  fetch(path, options).then(async (res) => {
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `${res.status} ${res.statusText}`);
+    return body;
+  });
+const post = (path, body) =>
+  api(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+// RadioLib status codes that show up in the event log
+const STATUS = {
+  0: "ok",
+  1: "downlink in Rx1",
+  2: "downlink in Rx2",
+  [-2]: "chip not found",
+  [-4]: "payload too long for data rate",
+  [-5]: "TX timeout",
+  [-1001]: "invalid payload",
+  [-1101]: "not joined",
+  [-1102]: "downlink malformed",
+  [-1108]: "uplink unavailable (duty cycle)",
+  [-1116]: "no Join Accept received",
+  [-1117]: "session restored",
+  [-1118]: "new session",
+  [-1119]: "saved nonces discarded",
+  [-1120]: "saved session discarded",
+};
+
+const CHIP = { 1: "ESP32", 2: "ESP32-S2", 5: "ESP32-C3", 9: "ESP32-S3", 12: "ESP32-C2", 13: "ESP32-C6", 16: "ESP32-H2", 18: "ESP32-P4" };
+const RESET = { 1: "power on", 2: "external pin", 3: "software", 4: "panic", 5: "interrupt WDT", 6: "task WDT", 7: "other WDT", 8: "deep sleep", 9: "brownout", 10: "SDIO" };
+// EU868 data rates
+const DR = ["SF12", "SF11", "SF10", "SF9", "SF8", "SF7", "SF7 250k", "FSK"];
+
+const kb = (b) => `${Math.round(b / 1024)} KB`;
+const duration = (ms) => {
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
+};
+
+window.app = () => ({
+  tabs: [
+    { id: "lora", label: "LoRaWAN" },
+    { id: "system", label: "System" },
+    { id: "settings", label: "Settings" },
+  ],
+  tab: localStorage.getItem("tab") || "lora",
+  dark: localStorage.getItem("dark") !== "false",
+  online: true,
+  busy: false,
+  now: Date.now(),
+  toast: { text: "", error: false },
+
+  lora: {},
+  uptimeMs: 0, // device millis() at the last /status/lora, for "x ago"
+  system: {},
+  tasks: [],
+  registry: [],
+  uplinks: [],
+  downlinks: [],
+  config: {},
+  form: { wifi: {}, lora: {} },
+  rebootRequired: false,
+  uplink: { fPort: 1, hex: "01" },
+
+  init() {
+    this.$watch("tab", (v) => localStorage.setItem("tab", v));
+    this.$watch("dark", (v) => localStorage.setItem("dark", v));
+    this.loadConfig();
+    this.refresh();
+    setInterval(() => this.refresh(), 5000);
+    setInterval(() => (this.now = Date.now()), 1000);
+  },
+
+  async refresh() {
+    try {
+      const status = await api("/status/lora");
+      this.lora = status.lora;
+      this.uptimeMs = status.lora.uptimeMs;
+      if (this.tab === "lora") {
+        this.uplinks = (await api("/lora/lastUplinks")).last || [];
+        this.downlinks = (await api("/lora/lastDownlinks")).last || [];
+      }
+      if (this.tab === "system") {
+        this.system = await api("/status/system");
+        const tasks = await api("/status/task");
+        this.tasks = Object.values(tasks.tasks || {}).sort((a, b) => a.stack - b.stack);
+        const reg = (await api("/status/registry")).registry || {};
+        this.registry = [
+          ...Object.entries(reg.client || {}).map(([mac, r]) => ({ type: "http", mac, ...r })),
+          ...Object.entries(reg.tasmota || {}).map(([mac, r]) => ({ type: "tasmota", mac, ...r })),
+        ];
+      }
+      this.online = true;
+    } catch (e) {
+      this.online = false;
+    }
+  },
+
+  async loadConfig() {
+    try {
+      this.config = await api("/api/config");
+      this.form = {
+        wifi: { apSsid: this.config.wifi.apSsid, apPassword: "", apOpen: false, staSsid: this.config.wifi.staSsid, staPassword: "", hostname: this.config.wifi.hostname },
+        lora: { joinEui: this.config.lora.joinEui, devEui: this.config.lora.devEui, appKey: "", nwkKey: "", version: this.config.lora.version, uplinkInterval: this.config.lora.uplinkInterval, adr: this.config.lora.adr },
+      };
+    } catch (e) {
+      this.notify(`Loading settings failed: ${e.message}`, true);
+    }
+  },
+
+  // ---- actions ----
+  async run(fn, okText) {
+    this.busy = true;
+    try {
+      const res = await fn();
+      if (okText) this.notify(okText);
+      return res;
+    } catch (e) {
+      this.notify(e.message, true);
+    } finally {
+      this.busy = false;
+    }
+  },
+  notify(text, error = false) {
+    this.toast = { text, error };
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => (this.toast = { text: "" }), error ? 8000 : 3000);
+  },
+  sendUplink() {
+    return this.run(() => post("/api/lora/uplink", { fPort: this.uplink.fPort, hex: this.uplink.hex.replace(/[\s:]/g, "") }), "Uplink queued").then(() => this.refresh());
+  },
+  rejoin() {
+    if (!confirm("Forget the current session and join again?")) return;
+    return this.run(() => post("/api/lora/rejoin"), "Rejoin requested").then(() => this.refresh());
+  },
+  async saveConfig(section) {
+    const f = this.form[section];
+    const body = {};
+    if (section === "wifi") {
+      body.wifi = { apSsid: f.apSsid, staSsid: f.staSsid, hostname: f.hostname, apPassword: f.apPassword, staPassword: f.staPassword, apOpen: f.apOpen };
+    } else {
+      body.lora = { joinEui: f.joinEui, devEui: f.devEui, appKey: f.appKey, uplinkInterval: f.uplinkInterval, adr: f.adr };
+      if (f.version === "1.1") body.lora.nwkKey = f.nwkKey;
+      else body.lora.clearNwkKey = true;
+      if (f.version === "1.1" && !f.nwkKey && !this.config.lora.nwkKeySet) return this.notify("NwkKey is required for LoRaWAN 1.1", true);
+    }
+    const res = await this.run(() => post("/api/config", body), "Saved");
+    if (res?.ok) {
+      this.rebootRequired = this.rebootRequired || res.rebootRequired;
+      await this.loadConfig();
+    }
+  },
+  reboot() {
+    if (!confirm("Reboot the device now?")) return;
+    return this.run(() => post("/api/reboot"), "Rebooting… the page reconnects automatically").then(() => (this.rebootRequired = false));
+  },
+  setTime() {
+    // The device keeps local time (as before): UTC timestamp minus the browser's offset.
+    const d = new Date();
+    const local = Math.round(d.getTime() / 1000) - d.getTimezoneOffset() * 60;
+    return this.run(() => fetch(`/command?cmd=CMD_SET_TIME&param=${local}`).then((r) => { if (!r.ok) throw new Error("set time failed"); }), "Time set").then(() => this.refresh());
+  },
+
+  // ---- view helpers ----
+  statusName: (s) => STATUS[s] || "",
+  hex: (bytes) => (bytes || []).map((b) => b.toString(16).padStart(2, "0")).join(" "),
+  ago(ms) {
+    if (!ms || !this.uptimeMs) return "-";
+    return `${duration(this.uptimeMs - ms)} ago`;
+  },
+  decode(m) {
+    try {
+      const r = decodeUplink({ fPort: m.fPort, bytes: m.bytes });
+      return r.data ? JSON.stringify(r.data, null, 1) : "";
+    } catch (e) {
+      return "";
+    }
+  },
+  loraCards() {
+    const l = this.lora;
+    return [
+      { label: "Session", value: l.joined ? "joined" : "not joined", hint: l.joined ? `DevAddr ${(l.devAddr || "").toUpperCase().padStart(8, "0")}` : `${l.joinAttempts || 0} join attempts` },
+      { label: "Data rate", value: l.dataRate !== undefined ? `DR${l.dataRate}` : "-", hint: DR[l.dataRate] || "" },
+      { label: "Frame counters", value: `↑ ${l.up ?? "-"}  ↓ ${l.down ?? "-"}`, hint: l.lastUplinkMs ? `last uplink ${this.ago(l.lastUplinkMs)}` : "no uplink yet" },
+      { label: "Last downlink", value: l.rssi ? `${l.rssi.toFixed(0)} dBm` : "-", hint: l.rssi ? `SNR ${l.snr.toFixed(1)} dB` : "" },
+      { label: "Uplink queue", value: `${l.uplink?.waiting ?? 0} waiting`, hint: `interval ${this.config.lora?.uplinkInterval ?? "-"} s` },
+      { label: "Last status", value: `${l.lastState ?? "-"}`, hint: STATUS[l.lastState] || "" },
+      { label: "Activation", value: this.config.lora?.version ? `OTAA ${this.config.lora.version}` : "-", hint: this.config.lora ? `DevEUI ${this.config.lora.devEui}` : "" },
+      { label: "ADR", value: this.config.lora?.adr ? "on" : "off", hint: "" },
+    ];
+  },
+  systemCards() {
+    const s = this.system.system;
+    if (!s) return [];
+    const pct = (a, b) => Math.round((a / b) * 100);
+    const used = s.heap.size - s.heap.free;
+    return [
+      { label: "Chip", value: CHIP[s.model] || `model ${s.model}`, hint: `${s.cores} cores, ${s.freq.cpu} MHz${s.features.psram ? ", PSRAM" : ""}` },
+      { label: "Uptime", value: duration(s.uptimeMs), hint: `last reset: ${RESET[s.resetReason] || s.resetReason}` },
+      { label: "WiFi (station)", value: s.wifi.staConnected ? s.wifi.ip : "not connected", hint: s.wifi.staConnected ? `${s.wifi.rssi} dBm, channel ${s.wifi.channel}` : this.config.wifi?.staSsid ? `SSID ${this.config.wifi.staSsid}` : "station mode off" },
+      { label: "WiFi (access point)", value: s.wifi.apIp, hint: `${this.config.wifi?.apSsid || ""}, ${s.wifi.apClients} clients` },
+      { label: "Heap", value: `${kb(used)} / ${kb(s.heap.size)}`, hint: `min free ${kb(s.heap.minFree)}`, pct: pct(used, s.heap.size) },
+      { label: "Program", value: `${kb(s.program.used)} / ${kb(s.program.used + s.program.size)}`, hint: "app partition", pct: pct(s.program.used, s.program.used + s.program.size) },
+      { label: "File system", value: `${kb(s.fs.used)} / ${kb(s.fs.size)}`, hint: "LittleFS (web UI)", pct: pct(s.fs.used, s.fs.size) },
+      { label: "Flash", value: kb(s.flash.size), hint: `${s.flash.speed / 1e6} MHz`, },
+    ];
+  },
+});
+
 window.Alpine = Alpine;
-
-if (navigator.userAgent.length < 115) {
-  const client = mqtt.connect("ws://192.168.4.1:8080");
-
-  client.on("connect", () => {
-    client.subscribe("#", (err) => {
-      if (!err) {
-        client.publish("presence", "Hello mqtt");
-      }
-    });
-  });
-
-  client.on("message", (topic, message) => {
-    // message is Buffer
-    console.log(topic);
-    console.log(message.toString());
-    alert(`\n${topic} \n\n ${message.toString()}`);
-  });
-} else {
-  alert(
-    `Because of the user agent "${navigator.userAgent}" we cannot use the mqtt client`
-  );
-  console.log(
-    `Because of the user agent "${navigator.userAgent}" we cannot use the mqtt client`
-  );
-}
-
-function getChipModel(model) {
-  switch (model) {
-    case 1:
-      return "ESP32";
-    case 2:
-      return "ESP32-S2";
-    case 5:
-      return "ESP32-C3";
-    case 9:
-      return "ESP32-S3";
-    case 12:
-      return "ESP32-C2";
-    case 13:
-      return "ESP32-C6";
-    case 16:
-      return "ESP32-H2";
-    case 18:
-      return "ESP32-P4";
-    case 999:
-      return "POSIX/Linux simulator";
-    default:
-      return "Unknown";
-  }
-}
-
-function getWakeUpReason(reason) {
-  switch (key) {
-    case 2:
-      return "Wake-up from external signal with RTC_IO";
-    case 3:
-      return "Wake-up from external signal with RTC_CNTL";
-    case 4:
-      return "Wake-up caused by a timer";
-    case 5:
-      return "Wake-up caused by a touchpad";
-    case 6:
-      return "Wake-up caused by ULP program";
-    case 7:
-      return "Wake-up caused by GPIO";
-    case 8:
-      return "Wake-up cause by UART";
-    default:
-      return "Wake-up reason not identified";
-  }
-}
-
-function getLmicEvent(event) {
-  const LmicEventsEnum = {
-    EV_UKNOWN: 0,
-    EV_SCAN_TIMEOUT: 1,
-    EV_BEACON_FOUND: 2,
-    EV_BEACON_MISSED: 3,
-    EV_BEACON_TRACKED: 3,
-    EV_JOINING: 4,
-    EV_JOINED: 5,
-    EV_RFU1: 6,
-    EV_JOIN_FAILED: 7,
-    EV_REJOIN_FAILED: 8,
-    EV_TXCOMPLETE: 9,
-    EV_LOST_TSYNC: 10,
-    EV_RESET: 11,
-    EV_RXCOMPLETE: 12,
-    EV_LINK_DEAD: 13,
-    EV_LINK_ALIVE: 14,
-    EV_SCAN_FOUND: 15,
-    EV_TXSTART: 16,
-    EV_TXCANCELED: 17,
-    EV_RXSTART: 18,
-    EV_JOIN_TXCOMPLETE: 19,
-  };
-  switch (key) {
-    case LmicEventsEnum.EV_SCAN_TIMEOUT:
-      return "EV_SCAN_TIMEOUT";
-    case LmicEventsEnum.EV_BEACON_FOUND:
-      return "EV_BEACON_FOUND";
-    case LmicEventsEnum.EV_BEACON_MISSED:
-      return "EV_BEACON_MISSED";
-    case LmicEventsEnum.EV_BEACON_TRACKED:
-      return "EV_BEACON_TRACKED";
-    case LmicEventsEnum.EV_JOINING:
-      return "EV_JOINING";
-    case LmicEventsEnum.EV_JOINED:
-      return "EV_JOINED";
-    case LmicEventsEnum.EV_RFU1:
-      return "EV_RFU1";
-    case LmicEventsEnum.EV_JOIN_FAILED:
-      return "EV_JOIN_FAILED";
-    case LmicEventsEnum.EV_REJOIN_FAILED:
-      return "EV_REJOIN_FAILED";
-    case LmicEventsEnum.EV_TXCOMPLETE:
-      return "EV_TXCOMPLETE";
-    case LmicEventsEnum.EV_LOST_TSYNC:
-      return "EV_LOST_TSYNC";
-    case LmicEventsEnum.EV_RESET:
-      return "EV_RESET";
-    case LmicEventsEnum.EV_RXCOMPLETE:
-      return "EV_RXCOMPLETE";
-    case LmicEventsEnum.EV_LINK_DEAD:
-      return "EV_LINK_DEAD";
-    case LmicEventsEnum.EV_LINK_ALIVE:
-      return "EV_LINK_ALIVE";
-    case LmicEventsEnum.EV_SCAN_FOUND:
-      return "EV_SCAN_FOUND";
-    case LmicEventsEnum.EV_TXSTART:
-      return "EV_TXSTART";
-    case LmicEventsEnum.EV_TXCANCELED:
-      return "EV_TXCANCELED";
-    case LmicEventsEnum.EV_RXSTART:
-      return "EV_RXSTART";
-    case LmicEventsEnum.EV_JOIN_TXCOMPLETE:
-      return "EV_JOIN_TXCOMPLETE";
-    default:
-      return `Unknown event (${event})`;
-  }
-}
-
-Alpine.store("clientRegistry", {
-  rows: {},
-  headers: [],
-  update(data) {
-    this.headers = ["mac", "hostname", "ip", "topic"];
-    if (!data.registry.client) return;
-    this.rows = Object.keys(data.registry.client).map((key) => {
-      return {
-        mac: key,
-        ...data.registry.client[key],
-      };
-    });
-  },
-});
-
-Alpine.store("tasmotaRegistry", {
-  rows: {},
-  headers: [],
-  update(data) {
-    this.headers = ["mac", "hostname", "ip", "topic"];
-    if (!data.registry.tasmota) return;
-    this.rows = Object.keys(data.registry.tasmota).map((key) => {
-      return {
-        mac: key,
-        ...data.registry.tasmota[key],
-      };
-    });
-  },
-});
-
-Alpine.store("lastUplinks", {
-  rows: {},
-  headers: [],
-  update(data) {
-    this.headers = ["fPort", "length", "bytes"];
-    if (!data.lora?.uplink?.last) return;
-    this.rows = data.lora.uplink.last.map((item) => {
-      try {
-        return {
-          ...item,
-          bytes: JSON.stringify(decoder.decodeUplink(item).data, null, 2),
-        };
-      } catch (error) {
-        console.error(error);
-        return {
-          ...item,
-          bytes: "Error decoding",
-        };
-      }
-    });
-  },
-});
-
-Alpine.store("taskRegistry", {
-  rows: {},
-  headers: [],
-  update(data) {
-    this.headers = ["name", "stack", "priority"];
-    this.rows = Object.values(data.tasks).sort((a, b) => b.stack - a.stack);
-  },
-});
-
-Alpine.store("memoryCards", {
-  data: {},
-  update(data) {
-    this.data = [
-      {
-        title: "Flash",
-        value: `${Math.round(data.system.flash.used / 1000)}k / ${Math.round(
-          data.system.flash.size / 1000
-        )}k`,
-        icon: "storage",
-        trend: `${(
-          (data.system.flash.used / data.system.flash.size) *
-          100
-        ).toFixed(2)} %`,
-      },
-      {
-        title: "File System",
-        value: `${Math.round(data.system.fs.used / 1000)}k / ${Math.round(
-          data.system.fs.size / 1000
-        )}k`,
-        icon: "sd_card",
-        trend: `${((data.system.fs.used / data.system.fs.size) * 100).toFixed(
-          2
-        )} %`,
-      },
-      {
-        title: "Program",
-        value: `${Math.round(data.system.program.used / 1000)}k / ${Math.round(
-          data.system.program.size / 1000
-        )}k`,
-        icon: "terminal",
-        trend: `${(
-          (data.system.program.used / data.system.program.size) *
-          100
-        ).toFixed(2)} %`,
-      },
-      {
-        title: "Heap",
-        value: `${Math.round(
-          (data.system.heap.size - data.system.heap.free) / 1000
-        )}k / ${Math.round(data.system.heap.size / 1000)}k`,
-        icon: "memory",
-        trend: `${(
-          ((data.system.heap.size - data.system.heap.free) /
-            data.system.heap.size) *
-          100
-        ).toFixed(2)} %`,
-      },
-    ];
-  },
-});
-
-Alpine.store("featureCards", {
-  data: {},
-  update(data) {
-    this.data = [
-      {
-        title: `Cores: ${data.system.cores}`,
-        value: `Model: ${getChipModel(data.system.model)}`,
-        icon: "developer_board",
-        trend: `${[
-          data.system.features.psram ? "PSRAM" : undefined,
-          data.system.features.wifi ? "WiFi" : undefined,
-          data.system.features.bt ? "BT" : undefined,
-          data.system.features.ble ? "BLE" : undefined,
-        ]
-          .filter((e) => e)
-          .join(" | ")}`,
-      },
-      {
-        title: `Wakeup: ${data.system.wakeUpReason} | Reset: ${data.system.resetReason}`,
-        value: `Time: ${new Date(data.time * 1000).toISOString()}`,
-        icon: "history",
-        trend: ``,
-      },
-      {
-        title: `${new Date().toLocaleString()} (${
-          (new Date().getTimezoneOffset() * 60) / 3600
-        })`,
-        value: `${new Date(data.time * 1000).toISOString()}`,
-        icon: "update",
-        trend: `<a href="#" onclick="setTime()">Set Time</a>`,
-      },
-    ];
-  },
-});
-
-Alpine.store("loraCards", {
-  data: {},
-  update(data) {
-    this.data = [
-      {
-        title: `Joined: ${data.lora.joined} | Up: ${data.lora.up} | Down: ${data.lora.down}`,
-        value: `RSSI:\xa0${data.lora.rssi}\xa0dBm`,
-        icon: "settings_input_antenna",
-        trend: `SNR: ${data.lora.snr} dB`,
-      },
-      {
-        title: `Uplink waiting: ${data.lora.uplink.waiting}`,
-        value: `${
-          data.lora.uplink.next
-            ? '<textarea class="font-mono font-thin text-xs h-40" style="color:black">' +
-              JSON.stringify(
-                decoder.decodeUplink(data.lora.uplink.next).data,
-                null,
-                2
-              ) +
-              "</textarea>"
-            : ""
-        }`,
-        icon: "arrow_upward",
-        trend: `Sent: ${data.lora.up}`,
-      },
-      {
-        title: `Downlink waiting: ${data.lora.downlink.waiting}`,
-        value: `${
-          data.lora.downlink.next ? "Next: " + data.lora.downlink.next : ""
-        }`,
-        icon: "arrow_downward",
-        trend: `Received: ${data.lora.down}`,
-      },
-    ];
-  },
-});
-
-const development = false;
-const host = development ? "http://192.168.4.1" : "";
-
-Alpine.store("system", {
-  data: {},
-  update() {
-    fetch(host + "/status/lora")
-      .then((res) => res.json())
-      .then((data) => {
-        Alpine.store("loraCards").update(data);
-      });
-
-    fetch(host + "/status/registry")
-      .then((res) => res.json())
-      .then((data) => {
-        Alpine.store("clientRegistry").update(data);
-        Alpine.store("tasmotaRegistry").update(data);
-      });
-
-    fetch(host + "/status/task")
-      .then((res) => res.json())
-      .then((data) => {
-        Alpine.store("taskRegistry").update(data);
-      });
-
-    fetch(host + "/status/system")
-      .then((res) => res.json())
-      .then((data) => {
-        Alpine.store("memoryCards").update(data);
-        Alpine.store("featureCards").update(data);
-      });
-
-    fetch(host + "/lora/lastUplinks")
-      .then((res) => res.json())
-      .then((data) => {
-        Alpine.store("lastUplinks").update(data);
-      });
-  },
-});
-Alpine.store("system").update();
-
-setInterval(() => {
-  Alpine.store("system").update();
-}, 5000);
-
 Alpine.start();
-
-window.setTime = () => {
-  var d = new Date();
-  var timestamp = Math.round(d.getTime() / 1000);
-  var offset = d.getTimezoneOffset() * 60;
-  console.log(`Timestamp: ${timestamp}`);
-  console.log(`Timezone offset: ${offset}`);
-  console.log(`Sending time: timestamp + offset = ${timestamp - offset}`);
-
-  let command = {
-    cmd: "CMD_SET_TIME",
-    param: timestamp - offset + 1,
-  };
-  fetch(`${host}/command?cmd=${command.cmd}&param=${command.param}`);
-};
-
-window.decodeThing = () => {
-  console.log("blubb");
-  const input = {
-    fPort: 15,
-    bytes: [
-      0x15, 0xae, 0x47, 0xe1, 0x7a, 0xb4, 0x47, 0x40, 0x15, 0xae, 0x47, 0xe1,
-      0x7a, 0x14, 0x21, 0x40, 0x33, 0x33, 0x33, 0x33, 0x33, 0x1f, 0x80, 0x40,
-      0xf6, 0x28, 0x5c, 0x8f, 0xc2, 0xf5, 0xf0, 0x3f, 0x5f, 0xcd, 0x7c, 0x65,
-      0x39, 0x05, 0xfd, 0x3f,
-    ],
-  };
-  const decodedPayload = decoder.decodeUplink(input);
-  return decodedPayload;
-};
-
-// Document Loaded
-document.addEventListener("DOMContentLoaded", () => {
-  chart01();
-  chart02();
-  chart03();
-  chart04();
-});
