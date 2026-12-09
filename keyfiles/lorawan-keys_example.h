@@ -37,9 +37,22 @@
 // Optional: If DEVICEID is defined it will be used instead of the default defined in the BSF.
 // #define DEVICEID "<deviceid>"
 
-// Optional: password of the device's WiFi access point (min. 8 characters).
-// Without it the access point is open.
+// -----------------------------------------------------------------------------
+// WiFi defaults. All of these (and the LoRaWAN OTAA values below) can be changed later
+// in the web UI (Settings); values saved there are stored in flash and take precedence.
+// -----------------------------------------------------------------------------
+
+// Password of the device's own access point (min. 8 characters). Without it the AP is open.
 // #define WIFI_PASSWORD "<password>"
+
+// Optional: AP name (default "LUDWIG", or per board via build flag in platformio.ini).
+// #define WIFI_AP_SSID "<ssid>"
+
+// Optional: also join an existing WiFi network (station mode). The web UI is then
+// reachable at http://<WIFI_HOSTNAME>.local/ (default hostname: the device id).
+// #define WIFI_STA_SSID "<ssid>"
+// #define WIFI_STA_PASSWORD "<password>"
+// #define WIFI_HOSTNAME "<hostname>"
 
 // -----------------------------------------------------------------------------
 // OTAA (default)

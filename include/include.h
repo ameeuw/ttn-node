@@ -51,11 +51,6 @@
 #include BSFILE // Include Board Support File
 #include "../keyfiles/lorawan-keys.h"
 
-#ifndef WIFI_PASSWORD
-#warning "WIFI_PASSWORD not defined in keyfiles/lorawan-keys.h: the access point is OPEN"
-#define WIFI_PASSWORD NULL
-#endif
-
 /*
 **************************************************
 *              Components
@@ -69,5 +64,7 @@
 #include "parsers.h"
 #include "radiolib-helpers.h"
 #include "mqtt.h"
+#include "config.h"
+#include "web.h"
 
 #endif

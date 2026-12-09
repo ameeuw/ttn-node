@@ -113,6 +113,9 @@ void getLoraStatusJson(DynamicJsonDocument &doc)
     doc["lora"]["joinAttempts"] = st.joinAttempts;
     doc["lora"]["rssi"] = st.lastRssi;
     doc["lora"]["snr"] = st.lastSnr;
+    doc["lora"]["lastUplinkMs"] = st.lastUplinkMs;
+    doc["lora"]["uptimeMs"] = millis();
+    getLoraEventsJson(doc["lora"].createNestedArray("events"));
 
     for (auto queue : {uplinkQueue, downlinkQueue})
     {
@@ -165,11 +168,17 @@ void getSystemStatusJson(DynamicJsonDocument &doc)
     doc["system"]["wakeUpReason"] = esp_sleep_get_wakeup_cause();
     doc["system"]["resetReason"] = esp_reset_reason();
 
-    doc["system"]["wifi"]["rssi"] = WiFi.RSSI();
     doc["system"]["wifi"]["mac"] = WiFi.macAddress();
     doc["system"]["wifi"]["channel"] = WiFi.channel();
+    doc["system"]["wifi"]["apIp"] = WiFi.softAPIP().toString();
+    doc["system"]["wifi"]["apClients"] = WiFi.softAPgetStationNum();
+    doc["system"]["wifi"]["staConnected"] = WiFi.status() == WL_CONNECTED;
     if (WiFi.status() == WL_CONNECTED)
+    {
         doc["system"]["wifi"]["ip"] = WiFi.localIP().toString();
+        doc["system"]["wifi"]["rssi"] = WiFi.RSSI();
+    }
+    doc["system"]["uptimeMs"] = millis();
 
     doc["system"]["freq"]["cpu"] = getCpuFrequencyMhz();
     doc["system"]["freq"]["xtal"] = getXtalFrequencyMhz();

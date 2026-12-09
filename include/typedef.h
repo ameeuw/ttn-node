@@ -103,83 +103,77 @@ typedef struct tasmotaNode
     String topic;
 } tasmotaNode;
 
+// Last `capacity` link messages (copies). Written by the LoRaWAN/downlink tasks, read by
+// the web server task, hence the mutex.
 class CircularBuffer
 {
 private:
     static const int capacity = 10;
-    linkMessage buffer[capacity];
-    int head;
-    int tail;
-    bool full;
+    linkMessage buffer[capacity] = {};
+    uint32_t stamp[capacity] = {}; // millis() when added
+    int head = 0;
+    int tail = 0;
+    bool full = false;
+    SemaphoreHandle_t lock = xSemaphoreCreateMutex();
 
-public:
-    CircularBuffer() : head(0), tail(0), full(false) {}
-
-    void add(const linkMessage &message)
+    int sizeUnlocked() const
     {
-        buffer[tail].fport = message.fport;
-        buffer[tail].length = message.length;
-        vPortFree(buffer[tail].data);                                                  // free old message data region
-        buffer[tail].data = (uint8_t *)pvPortMalloc(message.length * sizeof(uint8_t)); // allocate new message data region
-        memcpy(buffer[tail].data, message.data, message.length * sizeof(uint8_t));     // copy new message data to region
-
-        tail = (tail + 1) % capacity;
-
         if (full)
-        {
-            head = (head + 1) % capacity;
-        }
-
-        full = full || tail == head;
+            return capacity;
+        return tail >= head ? tail - head : capacity + tail - head;
     }
 
-    void print()
+public:
+    void add(const linkMessage &message)
     {
-        int count = size();
-        Serial.printf("count: %d, head: %d, tail: %d\n", count, head, tail);
+        uint8_t *copy = (uint8_t *)pvPortMalloc(message.length ? message.length : 1);
+        if (copy == NULL)
+            return;
+        memcpy(copy, message.data, message.length);
+
+        xSemaphoreTake(lock, portMAX_DELAY);
+        vPortFree(buffer[tail].data); // free the entry being overwritten
+        buffer[tail].fport = message.fport;
+        buffer[tail].length = message.length;
+        buffer[tail].data = copy;
+        stamp[tail] = millis();
+        tail = (tail + 1) % capacity;
+        if (full)
+            head = (head + 1) % capacity;
+        full = full || tail == head;
+        xSemaphoreGive(lock);
+    }
+
+    // Oldest first: [{fPort, length, bytes[], ms}]
+    void toJson(JsonArray out)
+    {
+        xSemaphoreTake(lock, portMAX_DELAY);
+        int count = sizeUnlocked();
         for (int i = 0; i < count; i++)
         {
             int index = (head + i) % capacity;
-            Serial.printf("index: %d, fPort: %d, length: %d, data: ", index, buffer[index].fport, buffer[index].length);
-            for (uint8_t i = 0; i < buffer[index].length; i++)
-            {
-                Serial.printf("%d ", buffer[index].data[i]);
-            }
-            Serial.println();
+            JsonObject msg = out.createNestedObject();
+            msg["fPort"] = buffer[index].fport;
+            msg["length"] = buffer[index].length;
+            msg["ms"] = stamp[index];
+            JsonArray bytes = msg.createNestedArray("bytes");
+            for (uint8_t j = 0; j < buffer[index].length; j++)
+                bytes.add(buffer[index].data[j]);
         }
+        xSemaphoreGive(lock);
     }
 
     void getLoraStatusJson(DynamicJsonDocument &doc)
     {
-        int count = size();
-        JsonArray last = doc["lora"]["uplink"].createNestedArray("last");
-        for (int i = 0; i < count; i++)
-        {
-            int index = (head + i) % capacity;
-
-            DynamicJsonDocument msg(1024);
-            JsonArray bytes = msg.createNestedArray("bytes");
-            msg["fPort"] = buffer[index].fport;
-            msg["length"] = buffer[index].length;
-            for (uint8_t i = 0; i < buffer[index].length; i++)
-            {
-                bytes.add(buffer[index].data[i]);
-            }
-            last.add(msg);
-        }
+        toJson(doc["lora"]["uplink"].createNestedArray("last"));
     }
 
-    int size() const
+    int size()
     {
-        if (full)
-        {
-            return capacity;
-        }
-        if (tail >= head)
-        {
-            return tail - head;
-        }
-        return capacity + tail - head;
+        xSemaphoreTake(lock, portMAX_DELAY);
+        int n = sizeUnlocked();
+        xSemaphoreGive(lock);
+        return n;
     }
 };
 

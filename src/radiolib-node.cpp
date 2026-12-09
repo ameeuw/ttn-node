@@ -1,4 +1,5 @@
 #include "radiolib-node.h"
+#include "config.h"
 #include <Preferences.h>
 
 // RadioLib objects - set by boardInit(InitType::Hardware) in the board support file.
@@ -16,29 +17,48 @@ static portMUX_TYPE statsMux = portMUX_INITIALIZER_UNLOCKED;
 static Preferences store;
 static bool sessionRestorePending = false; // setBufferSession() accepted a saved session
 
-// ---------------------------------------------------------------------------
-// Keys (keyfiles/lorawan-keys.h, RadioLib format: EUIs as uint64_t MSB first,
-// exactly as shown in the TTN console)
-// ---------------------------------------------------------------------------
-#if defined(OTAA_DEVEUI) || defined(OTAA_APPEUI) || defined(OTAA_APPKEY)
-#error "keyfiles/lorawan-keys.h is in the old LMIC format (LSB byte arrays). Convert it to the RadioLib format in keyfiles/lorawan-keys_example.h."
-#endif
+static const char *PERSIST_NS = "ttn-node"; // own NVS namespace: keeps other firmwares' nonces intact
+static volatile bool rejoinRequested = false;
 
-#ifdef OTAA_ACTIVATION
-static const uint64_t joinEUI = LORAWAN_JOIN_EUI;
-static const uint64_t devEUI = LORAWAN_DEV_EUI;
-static const uint8_t appKey[16] = {LORAWAN_APP_KEY};
-#ifdef LORAWAN_NWK_KEY
-static const uint8_t nwkKey[16] = {LORAWAN_NWK_KEY}; // LoRaWAN 1.1
-#define NWK_KEY_PTR nwkKey
-#else
-#define NWK_KEY_PTR NULL // LoRaWAN 1.0.x: AppKey only
-#endif
-#else
+// OTAA credentials come from nodeConfig (config.cpp). ABP stays compile-time only.
+#ifndef OTAA_ACTIVATION
 static const uint32_t devAddr = ABP_DEVADDR;
 static const uint8_t nwkSKey[16] = {ABP_NWKSKEY};
 static const uint8_t appSKey[16] = {ABP_APPSKEY};
 #endif
+
+// ---------------------------------------------------------------------------
+// Event log (last LORA_EVENT_LOG entries, read by the web UI)
+// ---------------------------------------------------------------------------
+#define LORA_EVENT_LOG 20
+struct LoraEvent
+{
+    uint32_t ms;
+    char name[24];
+    int16_t state;
+};
+static LoraEvent eventLog[LORA_EVENT_LOG];
+static uint32_t eventCount = 0;
+static portMUX_TYPE eventMux = portMUX_INITIALIZER_UNLOCKED;
+
+void getLoraEventsJson(JsonArray out)
+{
+    LoraEvent copy[LORA_EVENT_LOG];
+    uint32_t count;
+    taskENTER_CRITICAL(&eventMux);
+    memcpy(copy, eventLog, sizeof(copy));
+    count = eventCount;
+    taskEXIT_CRITICAL(&eventMux);
+    uint32_t n = count < LORA_EVENT_LOG ? count : LORA_EVENT_LOG;
+    for (uint32_t i = 0; i < n; i++) // newest first
+    {
+        const LoraEvent &e = copy[(count - 1 - i) % LORA_EVENT_LOG];
+        JsonObject o = out.createNestedObject();
+        o["ms"] = e.ms;
+        o["event"] = e.name;
+        o["state"] = e.state;
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Status
@@ -73,6 +93,14 @@ static void updateStats(int16_t state)
 
 static void publishLoraEvent(const char *event, int16_t state)
 {
+    taskENTER_CRITICAL(&eventMux);
+    LoraEvent &e = eventLog[eventCount % LORA_EVENT_LOG];
+    e.ms = millis();
+    strlcpy(e.name, event, sizeof(e.name));
+    e.state = state;
+    eventCount++;
+    taskEXIT_CRITICAL(&eventMux);
+
     DynamicJsonDocument doc(256);
     doc["timestamp"] = millis();
     doc["event"] = event;
@@ -96,6 +124,55 @@ static void saveNonces()
 static void saveSession()
 {
     store.putBytes("session", node->getBufferSession(), RADIOLIB_LORAWAN_SESSION_BUF_SIZE);
+}
+
+void clearLoraPersistence()
+{
+    Preferences p;
+    if (p.begin(PERSIST_NS, false))
+    {
+        p.clear();
+        p.end();
+    }
+}
+
+void loraRequestRejoin()
+{
+    rejoinRequested = true;
+}
+
+bool loraQueueUplink(uint8_t fPort, const uint8_t *data, size_t length)
+{
+    linkMessage *msg = (linkMessage *)pvPortMalloc(sizeof(linkMessage));
+    if (msg == NULL)
+        return false;
+    msg->fport = fPort;
+    msg->length = length;
+    msg->data = (uint8_t *)pvPortMalloc(length ? length : 1);
+    if (msg->data == NULL)
+    {
+        vPortFree(msg);
+        return false;
+    }
+    memcpy(msg->data, data, length);
+    if (xQueueSendToFront(uplinkQueue, &msg, 0) != pdTRUE) // manual uplinks go first
+    {
+        vPortFree(msg->data);
+        vPortFree(msg);
+        return false;
+    }
+    return true;
+}
+
+// Sleep up to `ms`, waking early when a rejoin was requested.
+static void interruptibleDelay(uint32_t ms)
+{
+    while (ms > 0 && !rejoinRequested)
+    {
+        uint32_t step = ms > 500 ? 500 : ms;
+        vTaskDelay(pdMS_TO_TICKS(step));
+        ms -= step;
+    }
 }
 
 static void restorePersistence()
@@ -128,7 +205,9 @@ static int16_t setupNode()
 {
     int16_t state;
 #ifdef OTAA_ACTIVATION
-    state = node->beginOTAA(joinEUI, devEUI, NWK_KEY_PTR, appKey);
+    state = node->beginOTAA(nodeConfig.joinEui, nodeConfig.devEui,
+                            nodeConfig.hasNwkKey ? nodeConfig.nwkKey : NULL, // NULL = LoRaWAN 1.0.x
+                            nodeConfig.appKey);
 #else
     // LoRaWAN 1.0.x ABP: only NwkSKey (as NwkSEncKey) and AppSKey.
     state = node->beginABP(devAddr, NULL, NULL, nwkSKey, appSKey);
@@ -173,7 +252,7 @@ static bool activate(uint32_t attempt)
     if (state == RADIOLIB_LORAWAN_NEW_SESSION || state == RADIOLIB_LORAWAN_SESSION_RESTORED)
     {
         joined = true;
-        node->setADR(LORAWAN_ADR);
+        node->setADR(nodeConfig.adr);
         saveSession();
         updateStats(state);
         bool restored = (state == RADIOLIB_LORAWAN_SESSION_RESTORED);
@@ -296,8 +375,28 @@ void radioLibTask(void *parameter)
     restorePersistence();
 
     uint32_t attempt = 0;
+    bool adrApplied = nodeConfig.adr;
     while (true)
     {
+        if (rejoinRequested)
+        {
+            rejoinRequested = false;
+            Serial.println(F("[LoRaWAN] rejoin requested"));
+            publishLoraEvent("rejoin_requested", 0);
+            node->clearSession(); // keeps the DevNonce counter
+            store.remove("session");
+            joined = false;
+            sessionRestorePending = false;
+            attempt = 0;
+            updateStats(RADIOLIB_ERR_NONE);
+        }
+
+        if (joined && adrApplied != nodeConfig.adr)
+        {
+            adrApplied = nodeConfig.adr;
+            node->setADR(adrApplied);
+        }
+
         if (!joined)
         {
             if (node->isActivated())
@@ -309,7 +408,7 @@ void radioLibTask(void *parameter)
                 uint32_t toaMs = radio->getTimeOnAir(23) / 1000UL;
                 uint32_t waitMs = max((uint32_t)LORAWAN_JOIN_RETRY_MIN_SECONDS * 1000UL, toaMs * 100UL);
                 Serial.printf("[LoRaWAN] retrying join in %lu s\n", (unsigned long)(waitMs / 1000));
-                vTaskDelay(pdMS_TO_TICKS(waitMs));
+                interruptibleDelay(waitMs);
                 continue;
             }
             attempt = 0;
@@ -323,8 +422,8 @@ void radioLibTask(void *parameter)
         vPortFree(msg->data);
         vPortFree(msg);
 
-        // Keep the old pacing: at most one uplink per DO_WORK_INTERVAL_SECONDS.
-        vTaskDelay(pdMS_TO_TICKS(DO_WORK_INTERVAL_SECONDS * 1000UL));
+        // At most one uplink per configured interval (TTN fair use / duty cycle).
+        interruptibleDelay(nodeConfig.uplinkIntervalS * 1000UL);
     }
 }
 
@@ -356,7 +455,7 @@ void initRadioLib()
     }
     Serial.println(F("Radio initialised"));
 
-    store.begin("ttn-node", false); // own NVS namespace: keeps other firmwares' nonces intact
+    store.begin(PERSIST_NS, false);
 
     xTaskCreatePinnedToCore(
         radioLibTask,     /* Task function. */

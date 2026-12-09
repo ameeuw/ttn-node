@@ -42,7 +42,7 @@ extern U8X8 &display;
 // ---------------------------------------------------------------------------
 // LoRaWAN configuration (override in platformio.ini or the board header)
 // ---------------------------------------------------------------------------
-#ifndef DO_WORK_INTERVAL_SECONDS     // Minimum spacing between uplinks
+#ifndef DO_WORK_INTERVAL_SECONDS     // Default minimum spacing between uplinks (runtime: nodeConfig)
 #define DO_WORK_INTERVAL_SECONDS 300
 #endif
 
@@ -131,5 +131,11 @@ extern TaskHandle_t RadioLibTask;
 void radioLibTask(void *);
 void initRadioLib(void);
 void processDownlink(uint32_t timestamp, uint8_t fPort, uint8_t *data, uint8_t dataLength);
+
+// Requests from other tasks (web UI). They are executed by the LoRaWAN task.
+void loraRequestRejoin(void);                                           // forget session, join again
+bool loraQueueUplink(uint8_t fPort, const uint8_t *data, size_t length); // front of uplinkQueue
+void clearLoraPersistence(void);                                        // erase saved nonces + session
+void getLoraEventsJson(JsonArray out);                                  // newest first
 
 #endif // RADIOLIB_NODE_H_
