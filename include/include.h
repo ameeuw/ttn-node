@@ -12,11 +12,8 @@
 #include <PicoWebsocket.h>
 
 #include "esp_wifi.h"
-#include "esp_idf_version.h"
-#if ESP_IDF_VERSION_MAJOR >= 5
 #include "esp_chip_info.h"
 #include "esp_netif.h"
-#endif
 #include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>

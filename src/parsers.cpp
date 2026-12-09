@@ -7,7 +7,7 @@ meterStruct parseStruct<meterStruct>(DynamicJsonDocument doc, uint16_t counterVa
         ((float)doc["ANALOG"]["Range"]) / 1000,
         doc["meter"]["power"],
         doc["meter"]["consumption"],
-        now(),
+        (int32_t)now(), // payload field stays 32-bit
         counterValue,
     };
     return meterPayload;
@@ -31,7 +31,7 @@ tracerStruct parseStruct<tracerStruct>(DynamicJsonDocument doc, uint16_t counter
         doc["TRACER"]["consumptionSum"],
         doc["TRACER"]["productionSum"],
         doc["TRACER"]["batteryMaxVoltage"],
-        now(),
+        (int32_t)now(), // payload field stays 32-bit
         counterValue,
     };
     return tracerPayload;
@@ -43,7 +43,7 @@ co2Struct parseStruct<co2Struct>(DynamicJsonDocument doc, uint16_t counterValue)
     return (co2Struct){
         doc["S8"]["CarbonDioxide"],
         doc["ANALOG"]["Illuminance"],
-        now(),
+        (int32_t)now(), // payload field stays 32-bit
         counterValue,
     };
 }
@@ -60,7 +60,7 @@ coolboxStruct parseStruct<coolboxStruct>(DynamicJsonDocument doc, uint16_t count
         doc["DS18B20"]["Temperature"],
         doc["AM2301"]["Temperature"],
         doc["AM2301"]["Humidity"],
-        now(),
+        (int32_t)now(), // payload field stays 32-bit
         counterValue,
     };
 }
@@ -73,7 +73,7 @@ gpsStruct parseStruct<gpsStruct>(DynamicJsonDocument doc, uint16_t counterValue)
         doc["longitude"],
         doc["altitude"],
         doc["speed"],
-        now(),
+        (int32_t)now(), // payload field stays 32-bit
         counterValue,
     };
 }

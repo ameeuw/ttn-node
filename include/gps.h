@@ -47,8 +47,8 @@ extern void handlePayloadAndQueueUplink(const char *payload);
 
 extern TinyGPSPlus gps;
 
-extern SLEEP_VAR double last_lat;
-extern SLEEP_VAR double last_lng;
+extern double last_lat; // defined with SLEEP_VAR (RTC memory) in gps.cpp
+extern double last_lng;
 
 void setup_gps();
 void end_gps();
