@@ -36,7 +36,7 @@ const STATUS = {
 };
 
 const CHIP = { 1: "ESP32", 2: "ESP32-S2", 5: "ESP32-C3", 9: "ESP32-S3", 12: "ESP32-C2", 13: "ESP32-C6", 16: "ESP32-H2", 18: "ESP32-P4" };
-const RESET = { 1: "power on", 2: "external pin", 3: "software", 4: "panic", 5: "interrupt WDT", 6: "task WDT", 7: "other WDT", 8: "deep sleep", 9: "brownout", 10: "SDIO" };
+const RESET = { 1: "power on", 2: "external pin", 3: "software", 4: "panic", 5: "interrupt WDT", 6: "task WDT", 7: "other WDT", 8: "deep sleep", 9: "brownout", 10: "SDIO", 11: "USB", 12: "JTAG", 13: "eFuse error", 14: "power glitch", 15: "CPU lock-up" };
 // EU868 data rates
 const DR = ["SF12", "SF11", "SF10", "SF9", "SF8", "SF7", "SF7 250k", "FSK"];
 
@@ -55,7 +55,8 @@ window.app = () => ({
     { id: "system", label: "System" },
     { id: "settings", label: "Settings" },
   ],
-  tab: localStorage.getItem("tab") || "lora",
+  // #lora / #system / #settings in the URL select the tab (bookmarkable, survives reload)
+  tab: ["lora", "system", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "lora",
   dark: localStorage.getItem("dark") !== "false",
   online: true,
   busy: false,
@@ -75,7 +76,11 @@ window.app = () => ({
   uplink: { fPort: 1, hex: "01" },
 
   init() {
-    this.$watch("tab", (v) => localStorage.setItem("tab", v));
+    this.$watch("tab", (v) => history.replaceState(null, "", `#${v}`));
+    window.addEventListener("hashchange", () => {
+      const t = location.hash.slice(1);
+      if (this.tabs.some((x) => x.id === t)) this.tab = t;
+    });
     this.$watch("dark", (v) => localStorage.setItem("dark", v));
     this.loadConfig();
     this.refresh();
@@ -212,9 +217,11 @@ window.app = () => ({
       { label: "WiFi (station)", value: s.wifi.staConnected ? s.wifi.ip : "not connected", hint: s.wifi.staConnected ? `${s.wifi.rssi} dBm, channel ${s.wifi.channel}` : this.config.wifi?.staSsid ? `SSID ${this.config.wifi.staSsid}` : "station mode off" },
       { label: "WiFi (access point)", value: s.wifi.apIp, hint: `${this.config.wifi?.apSsid || ""}, ${s.wifi.apClients} clients` },
       { label: "Heap", value: `${kb(used)} / ${kb(s.heap.size)}`, hint: `min free ${kb(s.heap.minFree)}`, pct: pct(used, s.heap.size) },
-      { label: "Program", value: `${kb(s.program.used)} / ${kb(s.program.used + s.program.size)}`, hint: "app partition", pct: pct(s.program.used, s.program.used + s.program.size) },
+      { label: "Program", value: `${kb(s.program.used)} / ${kb(s.program.size)}`, hint: "app partition", pct: pct(s.program.used, s.program.size) },
       { label: "File system", value: `${kb(s.fs.used)} / ${kb(s.fs.size)}`, hint: "LittleFS (web UI)", pct: pct(s.fs.used, s.fs.size) },
-      { label: "Flash", value: kb(s.flash.size), hint: `${s.flash.speed / 1e6} MHz`, },
+      s.psram?.size
+        ? { label: "PSRAM", value: `${kb(s.psram.size - s.psram.free)} / ${kb(s.psram.size)}`, hint: `flash ${kb(s.flash.size)}`, pct: pct(s.psram.size - s.psram.free, s.psram.size) }
+        : { label: "Flash", value: kb(s.flash.size), hint: `${s.flash.speed / 1e6} MHz` },
     ];
   },
 });
