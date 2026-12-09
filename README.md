@@ -1,309 +1,161 @@
-# LMIC Node Rebuild
+# ttn-node
 
-A comprehensive LoRaWAN gateway solution for ESP32-based devices that bridges local IoT networks with The Things Network (TTN). This project extends the LMIC-Node framework with advanced task management, power management, GPS synchronization, MQTT broker functionality, and a modern web interface.
-
-## 🚀 Features
-
-- **LoRaWAN Gateway**: Acts as a bridge between local IoT devices and TTN
-- **Multi-Task Architecture**: FreeRTOS-based task management for concurrent operations
-- **Power Management**: Advanced power management with sleep modes and battery monitoring
-- **GPS Integration**: Time synchronization and location tracking
-- **MQTT Broker**: Local MQTT broker for device communication
-- **Web Interface**: Modern Alpine.js-based dashboard served by the ESP32
-- **Payload Parsing**: Automatic payload formatter generation for TTN console
-- **Tasmota Integration**: Registry and management of Tasmota devices
-- **OTA Updates**: Over-the-air firmware updates
-
-## 📋 Supported Hardware
-
-### Tested Devices
-- **TTGO T-Beam V1.2**
-  - GPS module
-  - OLED display
-  - Power management IC (AXP192)
-  - LoRa radio (SX1276)
-- **TTGO LoRa32 V2**
-  - OLED display
-  - SD card support
-  - LoRa radio (SX1276)
-- **LoPy v1**
-  - Real-time clock
-  - SD card support
-  - LoRa radio (SX1272)
-
-## 🏗️ Project Structure
+ESP32 firmware that keeps a group of local devices (mostly [Tasmota](https://tasmota.github.io/)
+nodes) connected to [The Things Network](https://www.thethingsnetwork.org/) without internet:
+the node runs a WiFi access point and an MQTT broker for the local devices and forwards their
+data over **LoRaWAN** (EU868, OTAA). Time comes from GPS or the network, and a web UI shows and
+configures everything.
 
 ```
-LMIC Node Rebuild/
-├── src/                    # Main ESP32 source code
-│   ├── main.cpp           # Main application entry point
-│   ├── lmic-node.cpp      # LoRaWAN functionality
-│   ├── mqtt.cpp           # MQTT broker and client handling
-│   ├── gps.cpp            # GPS time sync and location
-│   ├── power.cpp          # Power management
-│   ├── parsers.cpp        # Message parsing utilities
-│   └── utils.cpp          # Utility functions
-├── include/               # Header files
-│   ├── lmic-node.h        # Main LoRaWAN interface
-│   ├── typedef.h          # Data structures and payload definitions
-│   ├── mqtt.h             # MQTT interface
-│   └── *.h                # Board-specific and utility headers
-├── web/                   # Frontend application
-│   ├── src/               # Source files
-│   ├── build/             # Built web assets
-│   └── package.json       # Node.js dependencies
-├── data/                  # Web assets served by ESP32
-├── payload-formatters/    # TTN payload formatter generator
-└── platformio.ini         # PlatformIO configuration
+Tasmota nodes ──MQTT──▶ ttn-node ──LoRaWAN──▶ TTN
+   (WiFi AP)        broker, web UI, GPS     ◀── downlinks
 ```
 
-## 🔧 Architecture
+## Supported boards
 
-### Task Management
-The application uses FreeRTOS tasks for concurrent operations:
+| env (`platformio.ini`) | Board | Radio | Extras |
+|---|---|---|---|
+| `tbeam` | TTGO T-Beam (v1.x) | SX1276 | AXP192/AXP2101 PMU, GPS (NEO-6M), SSD1306 |
+| `tbeam-1w` | LilyGO T-Beam 1W (ESP32-S3) | SX1262 + 1 W PA + LNA | GPS (L76K), SH1106, 16 MB flash, 8 MB PSRAM |
+| `ttgo-lora32-v2` | TTGO LoRa32 v2.0 | SX1276 | SSD1306, DS1307 RTC (DIO1 must be wired to GPIO33) |
+| `lopy` | Pycom LoPy (LoPy4: `RADIO_SX1276`) | SX1272 | – |
+| `lolin_d32` | WEMOS LOLIN D32 | – | web/MQTT development only, LoRaWAN disabled |
 
-- **LMIC Task**: Handles LoRaWAN communication
-- **MQTT Task**: Manages MQTT broker and client connections
-- **GPS Task**: GPS time synchronization and location tracking
-- **Status Task**: System monitoring and web interface
-- **Power Task**: Power management and sleep modes
+All boards share one platform (pioarduino 55.03.39 = Arduino-ESP32 3.3.9 / ESP-IDF 5.5) and
+one library set; board envs only add the board and its feature flags.
 
-### Message Queues
-- **UplinkQueue**: Messages to be sent to TTN
-- **DownlinkQueue**: Messages received from TTN
-- **MQTTQueue**: Local MQTT messages
+> **T-Beam 1W:** never transmit without an antenna – it can destroy the power amplifier.
+> The firmware drives the SX1262 10 dB below the LoRaWAN EIRP target so that the PA output
+> stays near the EU868 limit (`TX_PA_GAIN_DB`). At that legal power the link budget is
+> correspondingly smaller than with the board's full 1 W.
 
-### Payload Structures
-The system supports multiple payload types with automatic port mapping:
+## Getting started
 
-- **Telemetry** (Port 11): Temperature, humidity, voltage, current, power
-- **Tracer** (Port 12): Battery and solar system data
-- **Meter** (Port 13): Power consumption data
-- **CO2** (Port 14): Air quality sensors
-- **GPS** (Port 15): Location and movement data
-- **Coolbox** (Port 16): Cooling system monitoring
+1. **Keys and defaults:** copy `keyfiles/lorawan-keys_example.h` to `keyfiles/lorawan-keys.h`
+   (gitignored) and fill in the OTAA values exactly as the TTN console shows them (msb).
+   Optional: access point password, home WiFi (station mode), MQTT prefix, authentication.
+   Everything in this file is only a default – it can be changed later in the web UI.
+2. **Firmware:** `pio run -e <env> -t upload`
+3. **Web UI:** `pio run -e <env> -t uploadfs` – builds `web/` with npm (Node.js needed) into
+   `data/` and flashes it to LittleFS.
+4. Connect to the access point (default `LUDWIG`, open unless a password is set) and open
+   http://192.168.4.1 – or, with station mode, `http://<hostname>.local`.
 
-## 🚀 Getting Started
+TTN device settings: frequency plan `EU_863_870_TTN`, LoRaWAN 1.0.x or 1.1. The node stores its
+DevNonce counter and session in flash; after erasing the flash or changing keys, reset the used
+DevNonces of the device in the TTN console.
 
-### Prerequisites
-- PlatformIO IDE or CLI
-- ESP32 development board
-- LoRa radio module
-- GPS module (for T-Beam)
-- The Things Network account
+## Web UI
 
-### Installation
+Single page (Alpine.js + Tailwind, ~30 KB gzipped, served from LittleFS):
 
-1. **Clone the repository**
-   ```bash
-   git clone <repository-url>
-   cd "LMIC Node Rebuild"
-   ```
+- **LoRaWAN** – session, data rate, frame counters, last downlink, link check, event log, last
+  up-/downlinks decoded with the payload formatters; send an uplink, rejoin.
+- **GPS** – fix, position, satellites, built-in map of Europe (works without internet).
+- **MQTT** – explorer for the device's broker (topic tree, values, history, publish), modelled
+  on [MQTT-Explorer](https://github.com/thomasnordquist/MQTT-Explorer).
+- **System** – chip, uptime, WiFi, memory, tasks, registered clients, set the clock.
+- **Settings** – WiFi, LoRaWAN, MQTT and authentication (stored in NVS, apply without
+  reflashing).
 
-2. **Configure LoRaWAN keys**
-   - Copy `keyfiles/lorawan-keys_example.h` to `keyfiles/lorawan-keys.h`
-   - Add your TTN device credentials
+Development: `cd web && BOARD=http://<device-ip> npm start` (dev server on :3000, API proxied to
+the board) or `npm run build && python3 scripts/mock-api.py build` (mocked API, no board).
+The Europe map is generated by `node scripts/build-europe-map.js` (Natural Earth, public domain).
 
-3. **Build and upload**
-   ```bash
-   # For TTGO T-Beam
-   pio run -e tbeam
-   pio run -e tbeam -t upload
-   
-   # For TTGO LoRa32
-   pio run -e ttgo-lora32-v2
-   pio run -e ttgo-lora32-v2 -t upload
-   
-   # For LoPy
-   pio run -e lopy
-   pio run -e lopy -t upload
-   ```
+## REST API
 
-4. **Build web interface**
-   ```bash
-   cd web
-   npm install
-   npm run build
-   ```
+All endpoints are under `/api`. Every document carries `time` (UTC seconds, `null` while the
+clock is not set) and `uptimeMs` (ms since boot); unknown values are `null`. Errors:
+`{"ok": false, "error": "..."}`.
 
-5. **Generate payload formatters**
-   ```bash
-   cd payload-formatters
-   npm install
-   npm run build
-   ```
+| Method | Path | |
+|---|---|---|
+| GET | `/api/status` | `{time, uptimeMs, lora, gps, system, tasks, registry}` |
+| GET | `/api/status/lora` \| `gps` \| `system` \| `tasks` \| `registry` | one section |
+| GET | `/api/lora/uplinks` \| `downlinks` | last 10: `{items: [{fPort, bytes[], uptimeMs, time}]}` |
+| POST | `/api/lora/uplink` | `{fPort, hex}` – queue an uplink |
+| POST | `/api/lora/rejoin` | forget the session and join again |
+| GET / POST | `/api/config` | settings (secrets only as "set" flags) / partial update `{wifi, lora, mqtt, auth}` |
+| POST | `/api/time` | `{time}` – set the clock (UTC seconds) |
+| POST | `/api/reboot` | |
 
-### Configuration
+## MQTT
 
-#### PlatformIO Configuration
-The `platformio.ini` file contains build configurations for different boards:
+Broker on the device: TCP **1883**, WebSocket **8080**. Published by the device
+(`<prefix>` is a setting, default `ludwig`):
 
-- **tbeam**: TTGO T-Beam with GPS and power management
-- **ttgo-lora32-v2**: TTGO LoRa32 with display
-- **lopy**: LoPy with SD card support
+| Topic | Payload |
+|---|---|
+| `<prefix>/status/lora` \| `gps` \| `system` \| `tasks` \| `registry` | same as the REST status documents, every status interval and when a client connects |
+| `<prefix>/lora/event` | `{uptimeMs, time, event, state}` |
+| `<prefix>/lora/uplink`, `<prefix>/lora/downlink` | `{fPort, bytes[], uptimeMs, time}` |
+| `cmnd/<tasmota-topic>/time` | UTC epoch, every 180 s to registered Tasmota nodes |
 
-#### LoRaWAN Configuration
-- Supports both OTAA and ABP activation
-- EU868 frequency plan
-- Configurable data rates and power levels
+Subscribed: `tasmota/discovery/+/config` (Tasmota registry) and `stat/+/STATUS8` (sensor data
+of `TRACER`, `CO2`, `COOLBOX` nodes → uplinks, see `include/typedef.h`).
 
-#### MQTT Configuration
-- Local MQTT broker on port 1883 (and 8080 for websockets)
-- Automatic device discovery
-- Topic structure: `tasmota/discovery/<MAC>/config`
+## Authentication
 
-## 🌐 Web Interface
+Optional (Settings → Authentication): one user/password protects the web UI, the API (HTTP
+Digest – the password is not sent in clear text) and the MQTT broker (TCP and WebSocket).
+MQTT clients such as Tasmota nodes then need the same credentials. Note: there is no TLS, and
+the password is stored unencrypted in the device's flash.
 
-The web interface provides real-time monitoring and control:
+## LoRaWAN
 
-### Features
-- **System Status**: CPU, memory, uptime, and task information
-- **LoRa Status**: Connection status, SNR, RSSI, and message queues
-- **Device Registry**: Connected Tasmota devices and WiFi clients
-- **GPS Information**: Current location and time synchronization
-- **Payload Parsing**: Real-time message parsing and visualization
+- [RadioLib](https://github.com/jgromes/RadioLib) 7.8.1, one FreeRTOS task owns the radio.
+- OTAA join with data-rate back-off (DR5 → DR3 → DR1 → DR0) and duty-cycle-aware retries;
+  DevNonces and the session persist in NVS (namespace `ttn-node`).
+- Link check every N uplinks (setting) with automatic rejoin after M unanswered checks;
+  network time (DeviceTimeReq) while the clock is not set.
+- SX126x boards: RadioLib 7.x closes SF12 receive windows too early (RadioLib #1806, fixed only
+  in 8.0) – compensated with a wider window (`LORAWAN_SCAN_GUARD`).
 
-### Access
-- **Local Network**: `http://<device-ip>`
-- **Captive Portal**: Automatically redirects when connecting to device WiFi
+### Payload structs and formatters
 
-## 📡 TTN Integration
+Uplink payloads are the raw C structs from `include/typedef.h` (fPort per struct, e.g.
+GPS = 15). `cd payload-formatters && npm run build` generates the matching TTN uplink formatter
+(`dist/uplink-formatters.js`), which the web UI also uses to decode uplinks.
 
-### Payload Formatters
-The system automatically generates payload formatters for TTN console:
+## Architecture
 
-1. **Build formatters**:
-   ```bash
-   cd payload-formatters
-   npm run build
-   ```
+| Task | Job |
+|---|---|
+| RadioLib | join, uplink queue → `sendReceive`, downlinks → downlink queue, link check |
+| Handle Downlink | downlinks → MQTT, commands on fPort 100 (`0xC1` + epoch = set time) |
+| MQTT | PicoMQTT broker loop |
+| GPS | NMEA parsing, clock sync, position uplink every 180 s (outside geofences) |
+| Status | WiFi client registry, MQTT status, Tasmota time sync |
 
-2. **Copy to TTN**: Use the generated JavaScript in your TTN application
+`uplinkQueue` / `downlinkQueue` carry `linkMessage *`; the consumer frees them.
 
-### Message Flow
-1. Local devices send data via MQTT
-2. ESP32 parses and queues messages
-3. Messages are sent to TTN via LoRaWAN
-4. Downlink messages are forwarded to local devices
+## Open todos
 
-## 🔋 Power Management
+- [ ] Retry failed uplinks on temporary errors (they are dropped today); coalesce queued
+      messages (newest per fPort/source wins) and prioritise.
+- [ ] Poll registered Tasmota nodes with `STATUS 8` on a schedule instead of relying on
+      rules/teleperiod on each node.
+- [ ] Scan for known sensors and anticipate payloads (today the struct is chosen by Tasmota
+      topic name).
+- [ ] Minimum distance before a GPS uplink (`DISTANCE MOVED`).
+- [ ] Confirm downlinks at application level (RadioLib already ACKs confirmed downlinks).
+- [ ] OTA updates: the 4 MB layout has no second app slot; with the small web UI two slots
+      would fit again.
+- [ ] RadioLib 8.x (proper SX126x receive-window fix; new API and persistence layout).
+- [ ] Store the authentication password hashed; consider TLS.
+- [ ] Verify on air: link check / rejoin, GPS clock sync and position uplink (T-Beam 1W).
+- [ ] Add a LICENSE file (`web/LICENSE` belongs to the former TailAdmin template).
 
-### Features
-- **Deep Sleep**: Configurable sleep intervals
-- **Battery Monitoring**: Real-time battery status
-- **Power Optimization**: Automatic power mode switching
-- **Wake Sources**: Timer, GPIO, or external events
+Done from the earlier list: Tasmota and WiFi client registries, struct parser template,
+automatic payload formatter export, fPort mapping, GPS time sync, time push to nodes via MQTT,
+downlinks and LoRaWAN events forwarded to MQTT, key management, status website (now the web
+UI, including GPS map).
 
-### Configuration
-```cpp
-#define DO_WORK_INTERVAL_SECONDS 60  // Work interval in seconds
-#define SLEEP_VAR RTC_DATA_ATTR      // RTC memory for sleep state
-```
+## Acknowledgments
 
-## 📱 Tasmota Integration
-
-### Device Discovery
-The system automatically discovers Tasmota devices on the network:
-
-```json
-{
-  "ip": "192.168.2.196",
-  "dn": "Tasmota",
-  "hn": "tasmota-80FF6D-8045",
-  "mac": "E0980680FF6D",
-  "md": "Generic",
-  "sw": "13.3.0.1"
-}
-```
-
-### Registry Management
-- Automatic device registration
-- Status monitoring
-- Configuration management
-- Time synchronization
-
-## 🛠️ Development
-
-### Adding New Payload Types
-1. Define structure in `include/typedef.h`
-2. Add parsing logic in `src/parsers.cpp`
-3. Rebuild payload formatters
-4. Update web interface if needed
-
-### Board Support
-To add support for a new board:
-
-1. Create board-specific header in `include/`
-2. Create board-specific source in `src/`
-3. Add build environment in `platformio.ini`
-4. Update pin definitions and features
-
-### Debugging
-- Serial output at 115200 baud
-- Web interface status pages
-- MQTT status messages
-- Task monitoring
-
-## 📊 Monitoring and Logging
-
-### System Metrics
-- Task heap usage
-- Free memory
-- CPU utilization
-- Network statistics
-
-### LoRaWAN Metrics
-- Connection status
-- Signal quality (SNR/RSSI)
-- Message success rates
-- Queue status
-
-### Logging
-- Serial console output
-- Web interface logs
-- MQTT status messages
-- File system logging (SD card)
-
-## 🔒 Security
-
-### LoRaWAN Security
-- AES-128 encryption
-- OTAA/ABP authentication
-- Secure key management
-
-### Network Security
-- WiFi encryption
-- MQTT authentication
-- HTTPS for web interface
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Test thoroughly
-5. Submit a pull request
-
-## 📄 License
-
-This project is licensed under the MIT License - see the LICENSE file for details.
-
-## 🙏 Acknowledgments
-
-- **TTN Mapper T-beam**: Blueprint for using TBeam power management & GPS (https://github.com/bitconnector/ttn_mapper_t-beam)
-- **LMIC-Node**: Base LoRaWAN functionality (https://github.com/lnlp/LMIC-node)
-- **PicoMQTT**: Lightweight MQTT broker (https://github.com/mlesniew/PicoMQTT)
-- **Tasmota**: IoT device firmware
-- **The Things Network**: LoRaWAN network infrastructure
-
-## 📞 Support
-
-For issues and questions:
-- Check the existing issues
-- Review the documentation
-- Test with supported hardware
-- Provide detailed error information
-
----
-
-**Note**: This project is actively maintained and supports multiple ESP32-based LoRaWAN gateways with advanced IoT integration capabilities.
+- [TTN Mapper T-Beam](https://github.com/bitconnector/ttn_mapper_t-beam) – T-Beam power
+  management and GPS
+- [LMIC-node](https://github.com/lnlp/LMIC-node) – original board support structure
+- [RadioLib](https://github.com/jgromes/RadioLib), [PicoMQTT](https://github.com/mlesniew/PicoMQTT),
+  [ESPAsyncWebServer](https://github.com/ESP32Async/ESPAsyncWebServer),
+  [mqtt.js](https://github.com/mqttjs/MQTT.js), [Natural Earth](https://www.naturalearthdata.com/)
