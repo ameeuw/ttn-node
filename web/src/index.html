@@ -158,6 +158,90 @@
         </div>
       </section>
 
+      <!-- ================= MQTT explorer ================= -->
+      <section x-show="tab === 'mqtt'" x-data="mqttExplorer()" x-init="initExplorer()" class="space-y-4">
+        <form class="card flex flex-wrap items-end gap-3" @submit.prevent="state === 'connected' || state === 'connecting' ? disconnect() : connect()">
+          <label class="field min-w-56 flex-1">Broker (WebSocket)<input class="font-mono" x-model="url" /></label>
+          <label class="field w-36">User<input x-model="user" autocomplete="username" :placeholder="config.auth?.enabled ? 'required' : 'optional'" /></label>
+          <label class="field w-36">Password<input type="password" x-model="password" autocomplete="current-password" /></label>
+          <label class="field w-28">Subscribe<input class="font-mono" x-model="subscription" /></label>
+          <button class="btn" x-text="state === 'connected' || state === 'connecting' ? 'Disconnect' : 'Connect'"></button>
+          <div class="flex items-center gap-2 text-xs">
+            <span class="inline-block h-2.5 w-2.5 rounded-full"
+                  :class="{connected: 'bg-green-500', connecting: 'bg-amber-500 animate-pulse', error: 'bg-red-500', disconnected: 'bg-slate-400'}[state]"></span>
+            <span x-text="state"></span>
+            <span class="text-red-500" x-text="error"></span>
+          </div>
+          <p class="hint w-full" x-show="config.auth?.enabled">Authentication is on: the broker needs the same user and password as this web UI (kept only for this browser session).</p>
+        </form>
+
+        <div class="grid gap-4 lg:grid-cols-5">
+          <div class="card lg:col-span-2">
+            <div class="mb-2 flex items-center gap-2">
+              <h2 class="mb-0">Topics</h2>
+              <span class="hint" x-text="`${topicCount} topics, ${totalMessages} messages`"></span>
+              <button type="button" class="ml-auto text-xs text-slate-500 hover:underline" @click="clear()">clear</button>
+            </div>
+            <input class="mb-2 w-full rounded border border-slate-300 bg-white px-2 py-1 text-sm dark:border-slate-600 dark:bg-slate-900" x-model="filter" placeholder="filter topics" />
+            <div class="max-h-[60vh] overflow-auto font-mono text-xs">
+              <template x-for="r in rows()" :key="r.path">
+                <div class="flex cursor-pointer items-baseline gap-1 rounded px-1 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-700"
+                     :class="selected === r.path && 'bg-blue-600/15'" :style="`padding-left: ${r.depth * 14 + 4}px`" @click="select(r.path)">
+                  <span class="w-3 shrink-0 text-slate-400" @click.stop="r.hasChildren && toggle(r.path)" x-text="r.hasChildren ? (r.open ? '▾' : '▸') : ''"></span>
+                  <span class="font-semibold" x-text="r.name"></span>
+                  <span class="text-slate-400" x-text="`(${r.count})`"></span>
+                  <span class="truncate text-slate-500" x-show="!r.hasChildren || !r.open" x-text="r.preview"></span>
+                </div>
+              </template>
+              <p class="hint" x-show="state === 'connected' && !totalMessages">waiting for messages…</p>
+              <p class="hint" x-show="state !== 'connected' && !totalMessages">connect to see the topics</p>
+            </div>
+          </div>
+
+          <div class="space-y-4 lg:col-span-3">
+            <div class="card">
+              <template x-if="node()">
+                <div class="space-y-2">
+                  <div class="flex flex-wrap items-baseline gap-2">
+                    <h2 class="mb-0 break-all font-mono" x-text="selected"></h2>
+                    <button type="button" class="text-xs text-blue-600 hover:underline dark:text-blue-400" @click="navigator.clipboard?.writeText(selected)">copy topic</button>
+                  </div>
+                  <template x-if="node().last">
+                    <div class="space-y-2">
+                      <div class="hint" x-text="`${clock(node().last.at)}, ${node().last.size} bytes, QoS ${node().last.qos}${node().last.retain ? ', retained' : ''}${node().last.json !== undefined ? ', JSON' : node().last.text === null ? ', binary' : ''}`"></div>
+                      <pre class="max-h-[40vh] overflow-auto rounded bg-slate-100 p-2 text-xs dark:bg-slate-900" x-text="pretty(node().last)"></pre>
+                      <h2 class="pt-2">History</h2>
+                      <table>
+                        <thead><tr><th>time</th><th>value</th></tr></thead>
+                        <tbody>
+                          <template x-for="(m, i) in node().history" :key="i">
+                            <tr><td class="whitespace-nowrap" x-text="clock(m.at)"></td><td class="break-all font-mono text-xs" x-text="preview(m)"></td></tr>
+                          </template>
+                        </tbody>
+                      </table>
+                    </div>
+                  </template>
+                  <p class="hint" x-show="!node().last">no message on this topic itself, only below it</p>
+                </div>
+              </template>
+              <p class="hint" x-show="!node()">select a topic</p>
+            </div>
+
+            <form class="card space-y-3" @submit.prevent="publish()">
+              <h2>Publish</h2>
+              <label class="field">Topic<input class="font-mono" x-model="pub.topic" placeholder="e.g. cmnd/tasmota/POWER" /></label>
+              <label class="field">Payload<textarea rows="4" class="rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-sm text-slate-800 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200" x-model="pub.payload"></textarea></label>
+              <div class="flex flex-wrap items-center gap-3">
+                <label class="field w-20">QoS<select x-model="pub.qos"><option value="0">0</option><option value="1">1</option></select></label>
+                <label class="mt-4 flex items-center gap-2"><input type="checkbox" x-model="pub.retain" /> retain</label>
+                <button type="button" class="mt-4 text-xs text-slate-500 hover:underline" @click="formatPayload()">format JSON</button>
+                <button class="btn ml-auto" :disabled="state !== 'connected'">Publish</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
       <!-- ================= System ================= -->
       <section x-show="tab === 'system'" class="space-y-4">
         <div class="grid grid-cols-2 gap-3 md:grid-cols-4">

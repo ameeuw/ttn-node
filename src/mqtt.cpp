@@ -21,6 +21,13 @@ PicoMQTT::ConnectReturnCode NodeMqttServer::auth(const char *client_id, const ch
     return PicoMQTT::CRC_BAD_USERNAME_OR_PASSWORD;
 }
 
+volatile bool statusRequested = false;
+
+void NodeMqttServer::on_connected(const char *client_id)
+{
+    statusRequested = true;
+}
+
 void mqttPublish(const char *subtopic, const String &message)
 {
     xSemaphoreTake(configLock, portMAX_DELAY);

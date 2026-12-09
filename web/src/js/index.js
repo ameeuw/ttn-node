@@ -1,6 +1,9 @@
 import "../css/style.css";
 import Alpine from "alpinejs";
 import { decodeUplink } from "../../../payload-formatters/dist/uplink-formatters";
+import { mqttExplorer } from "./mqtt-explorer";
+
+window.mqttExplorer = mqttExplorer;
 
 // During `npm start` the dev server proxies the API to the board (see webpack.config.js).
 const api = (path, options) =>
@@ -51,6 +54,7 @@ window.app = () => ({
   allTabs: [
     { id: "lora", label: "LoRaWAN" },
     { id: "gps", label: "GPS" },
+    { id: "mqtt", label: "MQTT" },
     { id: "system", label: "System" },
     { id: "settings", label: "Settings" },
   ],
@@ -59,7 +63,7 @@ window.app = () => ({
     return this.allTabs.filter((t) => t.id !== "gps" || this.hasGps);
   },
   // #lora / #gps / #system / #settings in the URL select the tab (bookmarkable, survives reload)
-  tab: ["lora", "gps", "system", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "lora",
+  tab: ["lora", "gps", "mqtt", "system", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "lora",
   dark: localStorage.getItem("dark") !== "false",
   online: true,
   busy: false,

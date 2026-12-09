@@ -25,7 +25,12 @@ public:
 
 protected:
     PicoMQTT::ConnectReturnCode auth(const char *client_id, const char *username, const char *password) override;
+    // PicoMQTT keeps no retained messages: publish the status right away so that a new
+    // client (e.g. the web UI's MQTT explorer) sees something without waiting.
+    void on_connected(const char *client_id) override;
 };
+// Set by on_connected, handled by the status task.
+extern volatile bool statusRequested;
 extern NodeMqttServer mqtt;
 
 extern CircularBuffer lastUplinks;

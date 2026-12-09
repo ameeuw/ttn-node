@@ -254,8 +254,9 @@ void statusTask(void *parameter)
     }
 
     uint32_t interval = nodeConfig.statusIntervalS;
-    if (interval && (first || nowS - lastStatus >= interval))
+    if (statusRequested || (interval && (first || nowS - lastStatus >= interval)))
     {
+      statusRequested = false;
       lastStatus = nowS;
       publishStatusMessage();
     }
