@@ -27,9 +27,16 @@ static void scheduleReboot()
 }
 
 // GET handler that fills a document with one of the status builders (mqtt.cpp).
+// Exact URI matching for every API route: a plain server.on("/status") also matches
+// "/status/<anything>" (prefix route) and would shadow the more specific routes.
+static AsyncURIMatcher exact(const char *uri)
+{
+    return AsyncURIMatcher::exact(uri);
+}
+
 static void onStatus(const char *uri, size_t size, void (*fill)(DynamicJsonDocument &))
 {
-    server.on(uri, HTTP_GET, [size, fill](AsyncWebServerRequest *request)
+    server.on(exact(uri), HTTP_GET, [size, fill](AsyncWebServerRequest *request)
               {
                   DynamicJsonDocument doc(size);
                   fill(doc);
@@ -39,7 +46,7 @@ static void onStatus(const char *uri, size_t size, void (*fill)(DynamicJsonDocum
 
 static void addJsonPost(const char *uri, ArJsonRequestHandlerFunction fn)
 {
-    auto *handler = new AsyncCallbackJsonWebHandler(uri, fn, 2048);
+    auto *handler = new AsyncCallbackJsonWebHandler(exact(uri), fn, 2048);
     handler->setMethod(HTTP_POST);
     server.addHandler(handler);
 }
@@ -54,13 +61,13 @@ void initWeb()
     onStatus("/status/registry", 1024, getRegistryStatusJson);
     onStatus("/status/task", 2048, getTaskStatusJson);
     onStatus("/status/system", 1536, getSystemStatusJson);
-    server.on("/lora/lastUplinks", HTTP_GET, [](AsyncWebServerRequest *request)
+    server.on(exact("/lora/lastUplinks"), HTTP_GET, [](AsyncWebServerRequest *request)
               {
                   DynamicJsonDocument doc(8192);
                   lastUplinks.toJson(doc.createNestedArray("last"));
                   sendJson(request, doc);
               });
-    server.on("/lora/lastDownlinks", HTTP_GET, [](AsyncWebServerRequest *request)
+    server.on(exact("/lora/lastDownlinks"), HTTP_GET, [](AsyncWebServerRequest *request)
               {
                   DynamicJsonDocument doc(8192);
                   lastDownlinks.toJson(doc.createNestedArray("last"));
@@ -68,7 +75,7 @@ void initWeb()
               });
 
     // --- configuration ---
-    server.on("/api/config", HTTP_GET, [](AsyncWebServerRequest *request)
+    server.on(exact("/api/config"), HTTP_GET, [](AsyncWebServerRequest *request)
               {
                   DynamicJsonDocument doc(1024);
                   configToJson(doc.to<JsonObject>());
@@ -87,14 +94,14 @@ void initWeb()
                     doc["rebootRequired"] = reboot;
                     sendJson(request, doc);
                 });
-    server.on("/api/reboot", HTTP_POST, [](AsyncWebServerRequest *request)
+    server.on(exact("/api/reboot"), HTTP_POST, [](AsyncWebServerRequest *request)
               {
                   scheduleReboot();
                   request->send(200, "application/json", "{\"ok\":true}");
               });
 
     // --- LoRaWAN control (executed by the LoRaWAN task) ---
-    server.on("/api/lora/rejoin", HTTP_POST, [](AsyncWebServerRequest *request)
+    server.on(exact("/api/lora/rejoin"), HTTP_POST, [](AsyncWebServerRequest *request)
               {
                   if (RadioLibTask == NULL)
                       return sendError(request, 409, "LoRaWAN is not running");
@@ -127,7 +134,7 @@ void initWeb()
                 });
 
     // --- legacy command endpoint (set time) ---
-    server.on("/command", HTTP_GET, [](AsyncWebServerRequest *request)
+    server.on(exact("/command"), HTTP_GET, [](AsyncWebServerRequest *request)
               {
                   if (!request->hasParam("cmd") || request->getParam("cmd")->value() != "CMD_SET_TIME" || !request->hasParam("param"))
                       return request->send(400, "text/plain", "NO VALID CMD!");

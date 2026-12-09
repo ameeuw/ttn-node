@@ -55,7 +55,7 @@ void getLoraEventsJson(JsonArray out)
         const LoraEvent &e = copy[(count - 1 - i) % LORA_EVENT_LOG];
         JsonObject o = out.createNestedObject();
         o["ms"] = e.ms;
-        o["event"] = e.name;
+        o["event"] = (char *)e.name; // non-const: ArduinoJson copies it (the source is a stack copy)
         o["state"] = e.state;
     }
 }
@@ -179,12 +179,12 @@ static void restorePersistence()
 {
     const size_t bufSize = max((size_t)RADIOLIB_LORAWAN_SESSION_BUF_SIZE, (size_t)RADIOLIB_LORAWAN_NONCES_BUF_SIZE);
     uint8_t buf[bufSize];
-    if (store.getBytesLength("nonces") == RADIOLIB_LORAWAN_NONCES_BUF_SIZE)
+    if (store.isKey("nonces") && store.getBytesLength("nonces") == RADIOLIB_LORAWAN_NONCES_BUF_SIZE)
     {
         store.getBytes("nonces", buf, RADIOLIB_LORAWAN_NONCES_BUF_SIZE);
         int16_t state = node->setBufferNonces(buf);
         Serial.printf("[LoRaWAN] restore nonces: %d\n", state);
-        if (state == RADIOLIB_ERR_NONE && store.getBytesLength("session") == RADIOLIB_LORAWAN_SESSION_BUF_SIZE)
+        if (state == RADIOLIB_ERR_NONE && store.isKey("session") && store.getBytesLength("session") == RADIOLIB_LORAWAN_SESSION_BUF_SIZE)
         {
             store.getBytes("session", buf, RADIOLIB_LORAWAN_SESSION_BUF_SIZE);
             state = node->setBufferSession(buf);
@@ -216,6 +216,14 @@ static int16_t setupNode()
     return state;
 }
 
+static uint8_t lastJoinDr = 0;
+
+static uint32_t joinAirtimeMs(uint8_t dr)
+{
+    const auto &d = EU868.dataRates[dr];
+    return radio->calculateTimeOnAir(d.modem, d.dr, d.pc, 23) / 1000UL;
+}
+
 // One activation attempt (setupNode() must have run once before). Returns true when a
 // session is active.
 static bool activate(uint32_t attempt)
@@ -224,6 +232,7 @@ static bool activate(uint32_t attempt)
     const uint8_t nDrs = sizeof(joinDrs) / sizeof(joinDrs[0]);
     uint8_t dr = joinDrs[attempt < nDrs ? attempt : nDrs - 1];
 
+    lastJoinDr = dr;
     // A pending restored session keeps its own data rate.
     bool restoring = sessionRestorePending;
     if (!restoring)
@@ -384,7 +393,8 @@ void radioLibTask(void *parameter)
             Serial.println(F("[LoRaWAN] rejoin requested"));
             publishLoraEvent("rejoin_requested", 0);
             node->clearSession(); // keeps the DevNonce counter
-            store.remove("session");
+            if (store.isKey("session"))
+                store.remove("session");
             joined = false;
             sessionRestorePending = false;
             attempt = 0;
@@ -404,8 +414,9 @@ void radioLibTask(void *parameter)
             if (!activate(attempt++))
             {
                 // 1% duty cycle: wait at least 100x the airtime of the join request just sent
-                // (23 bytes PHY payload, radio still holds that attempt's modulation settings).
-                uint32_t toaMs = radio->getTimeOnAir(23) / 1000UL;
+                // (23 bytes PHY payload at that attempt's data rate; the radio itself is left
+                // in the Rx2 configuration, so it can't be asked).
+                uint32_t toaMs = joinAirtimeMs(lastJoinDr);
                 uint32_t waitMs = max((uint32_t)LORAWAN_JOIN_RETRY_MIN_SECONDS * 1000UL, toaMs * 100UL);
                 Serial.printf("[LoRaWAN] retrying join in %lu s\n", (unsigned long)(waitMs / 1000));
                 interruptibleDelay(waitMs);

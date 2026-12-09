@@ -1,3 +1,4 @@
+#include "esp_ota_ops.h"
 #include "mqtt.h"
 
 TaskHandle_t MqttTask;
@@ -150,7 +151,9 @@ void getSystemStatusJson(DynamicJsonDocument &doc)
     doc["system"]["cores"] = chip_info.cores;
     doc["system"]["model"] = chip_info.model;
 
-    doc["system"]["program"]["size"] = ESP.getFreeSketchSpace();
+    // Size of the partition the app runs from (getFreeSketchSpace() is the *other* OTA slot).
+    const esp_partition_t *app = esp_ota_get_running_partition();
+    doc["system"]["program"]["size"] = app ? app->size : 0;
     doc["system"]["program"]["used"] = ESP.getSketchSize();
 
     doc["system"]["fs"]["size"] = LittleFS.totalBytes();
@@ -160,10 +163,12 @@ void getSystemStatusJson(DynamicJsonDocument &doc)
     doc["system"]["flash"]["speed"] = ESP.getFlashChipSpeed();
     doc["system"]["flash"]["used"] = LittleFS.usedBytes() + ESP.getSketchSize();
 
+    // Internal RAM only (esp_get_free_heap_size() would add PSRAM to the free value).
     doc["system"]["heap"]["size"] = ESP.getHeapSize();
-    doc["system"]["heap"]["free"] = esp_get_free_heap_size();
-    doc["system"]["heap"]["minFree"] = esp_get_minimum_free_heap_size();
-    doc["system"]["heap"]["minInternal"] = esp_get_free_internal_heap_size();
+    doc["system"]["heap"]["free"] = ESP.getFreeHeap();
+    doc["system"]["heap"]["minFree"] = ESP.getMinFreeHeap();
+    doc["system"]["psram"]["size"] = ESP.getPsramSize();
+    doc["system"]["psram"]["free"] = ESP.getFreePsram();
 
     doc["system"]["wakeUpReason"] = esp_sleep_get_wakeup_cause();
     doc["system"]["resetReason"] = esp_reset_reason();
