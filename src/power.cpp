@@ -1,5 +1,7 @@
-#ifdef AXP
 #include "power.h"
+#include "status.h"
+
+#ifdef AXP
 
 XPowersLibInterface *PMU = NULL;
 bool axpIrq = 0;
@@ -84,6 +86,10 @@ void setup_axp()
     PMU->enableSystemVoltageMeasure();
     PMU->enableVbusVoltageMeasure();
     PMU->enableBattVoltageMeasure();
+    if (PMU->getChipModel() == XPOWERS_AXP2101)
+        static_cast<XPowersAXP2101 *>(PMU)->enableTemperatureMeasure();
+    else if (PMU->getChipModel() == XPOWERS_AXP192)
+        static_cast<XPowersAXP192 *>(PMU)->enableTemperatureMeasure();
     // It is necessary to disable the detection function of the TS pin on the board
     // without the battery temperature detection function, otherwise it will cause abnormal charging
     PMU->disableTSPinMeasure();
@@ -325,4 +331,207 @@ uint8_t vbatt_bin(uint8_t *txBuffer, uint8_t offset)
         txBuffer[offset] = 0xff;
     return offset + 1;
 }
-#endif
+
+// ---------------------------------------------------------------------------
+// Status snapshot
+// ---------------------------------------------------------------------------
+struct PowerRail
+{
+    const char *name;
+    const char *use; // what the T-Beam powers from it, nullptr if unused/unknown
+    bool enabled;
+    uint16_t voltageMv;
+};
+
+struct PowerSnapshot
+{
+    bool valid = false;
+    uint32_t uptimeMs = 0;
+    const char *model = nullptr;
+    float temperatureC = NAN;
+    bool vbusIn = false;
+    uint16_t vbusMv = 0;
+    uint16_t systemMv = 0;
+    bool batteryConnected = false;
+    uint16_t batteryMv = 0;
+    int batteryPercent = -1;
+    bool charging = false;
+    bool discharging = false;
+    const char *chargeState = nullptr; // AXP2101 only
+    const char *batteryWarning = nullptr;
+    PowerRail rails[12];
+    uint8_t railCount = 0;
+};
+
+static PowerSnapshot snapshot;
+static SemaphoreHandle_t powerLock = xSemaphoreCreateMutex();
+
+static const char *chargeStateName(xpowers_chg_status_t s)
+{
+    switch (s)
+    {
+    case XPOWERS_AXP2101_CHG_TRI_STATE: return "trickle";
+    case XPOWERS_AXP2101_CHG_PRE_STATE: return "pre-charge";
+    case XPOWERS_AXP2101_CHG_CC_STATE: return "constant-current";
+    case XPOWERS_AXP2101_CHG_CV_STATE: return "constant-voltage";
+    case XPOWERS_AXP2101_CHG_DONE_STATE: return "done";
+    default: return "not-charging";
+    }
+}
+
+void powerUpdate()
+{
+    if (!PMU)
+        return;
+    PowerSnapshot s;
+    s.valid = true;
+    s.uptimeMs = millis();
+    uint8_t model = PMU->getChipModel();
+    s.vbusIn = PMU->isVbusIn();
+    s.vbusMv = PMU->getVbusVoltage();
+    s.systemMv = PMU->getSystemVoltage();
+    s.batteryConnected = PMU->isBatteryConnect();
+    if (s.batteryConnected)
+    {
+        s.batteryMv = PMU->getBattVoltage();
+        s.batteryPercent = PMU->getBatteryPercent();
+        s.charging = PMU->isCharging();
+        s.discharging = PMU->isDischarge();
+        // A Li-ion cell never sits above ~4.25 V: higher readings are the charger output with
+        // the cell disconnected (protection circuit tripped, bad contact) or no cell at all.
+        if (s.batteryMv > BATTERY_MAX_PLAUSIBLE_MV)
+            s.batteryWarning = "implausible-voltage";
+        else if (s.batteryMv < BATTERY_DEEP_DISCHARGE_MV)
+            s.batteryWarning = "deeply-discharged";
+    }
+
+    // T-Beam usage of the rails (LilyGO schematics v1.1 / v1.2)
+    struct RailDef
+    {
+        uint8_t channel;
+        const char *name;
+        const char *use;
+    };
+    static const RailDef axp192Rails[] = {
+        {XPOWERS_DCDC1, "DCDC1", "OLED, 3V3 header"},
+        {XPOWERS_DCDC2, "DCDC2", nullptr},
+        {XPOWERS_DCDC3, "DCDC3", "ESP32"},
+        {XPOWERS_LDO2, "LDO2", "LoRa"},
+        {XPOWERS_LDO3, "LDO3", "GPS"},
+    };
+    static const RailDef axp2101Rails[] = {
+        {XPOWERS_DCDC1, "DCDC1", "ESP32, OLED"},
+        {XPOWERS_DCDC2, "DCDC2", nullptr},
+        {XPOWERS_DCDC3, "DCDC3", nullptr},
+        {XPOWERS_DCDC4, "DCDC4", nullptr},
+        {XPOWERS_DCDC5, "DCDC5", nullptr},
+        {XPOWERS_ALDO1, "ALDO1", nullptr},
+        {XPOWERS_ALDO2, "ALDO2", "LoRa"},
+        {XPOWERS_ALDO3, "ALDO3", "GPS"},
+        {XPOWERS_ALDO4, "ALDO4", nullptr},
+        {XPOWERS_BLDO1, "BLDO1", nullptr},
+        {XPOWERS_BLDO2, "BLDO2", nullptr},
+        {XPOWERS_VBACKUP, "VBACKUP", "GPS backup"},
+    };
+    const RailDef *defs = nullptr;
+    size_t n = 0;
+    if (model == XPOWERS_AXP2101)
+    {
+        XPowersAXP2101 *axp = static_cast<XPowersAXP2101 *>(PMU);
+        s.model = "AXP2101";
+        s.temperatureC = axp->getTemperature();
+        if (s.batteryConnected)
+            s.chargeState = chargeStateName(axp->getChargerStatus());
+        defs = axp2101Rails;
+        n = sizeof(axp2101Rails) / sizeof(axp2101Rails[0]);
+    }
+    else if (model == XPOWERS_AXP192)
+    {
+        s.model = "AXP192";
+        s.temperatureC = static_cast<XPowersAXP192 *>(PMU)->getTemperature();
+        defs = axp192Rails;
+        n = sizeof(axp192Rails) / sizeof(axp192Rails[0]);
+    }
+    for (size_t i = 0; i < n && s.railCount < sizeof(s.rails) / sizeof(s.rails[0]); i++)
+    {
+        if (!PMU->isChannelAvailable(defs[i].channel))
+            continue;
+        s.rails[s.railCount++] = {defs[i].name, defs[i].use, PMU->isPowerChannelEnable(defs[i].channel),
+                                  PMU->getPowerChannelVoltage(defs[i].channel)};
+    }
+
+    xSemaphoreTake(powerLock, portMAX_DELAY);
+    snapshot = s;
+    xSemaphoreGive(powerLock);
+}
+
+void powerStatusJson(JsonObject parent)
+{
+    xSemaphoreTake(powerLock, portMAX_DELAY);
+    PowerSnapshot s = snapshot;
+    xSemaphoreGive(powerLock);
+    if (!s.valid)
+    {
+        parent["power"] = nullptr;
+        return;
+    }
+    JsonObject p = parent.createNestedObject("power");
+    p["source"] = s.vbusIn ? "usb" : (s.batteryConnected ? "battery" : nullptr);
+
+    JsonObject pmu = p.createNestedObject("pmu");
+    pmu["model"] = s.model;
+    if (isnan(s.temperatureC))
+        pmu["temperatureC"] = nullptr;
+    else
+        pmu["temperatureC"] = serialized(String(s.temperatureC, 1));
+
+    JsonObject usb = p.createNestedObject("usb");
+    usb["present"] = s.vbusIn;
+    if (s.vbusIn)
+        usb["voltageMv"] = s.vbusMv;
+    else
+        usb["voltageMv"] = nullptr;
+    p["systemVoltageMv"] = s.systemMv;
+
+    JsonObject bat = p.createNestedObject("battery");
+    bat["present"] = s.batteryConnected;
+    if (s.batteryConnected)
+    {
+        bat["voltageMv"] = s.batteryMv;
+        if (s.batteryPercent >= 0 && s.batteryPercent <= 100 && !s.batteryWarning)
+            bat["percent"] = s.batteryPercent;
+        else
+            bat["percent"] = nullptr;
+        bat["charging"] = s.charging;
+        bat["discharging"] = s.discharging;
+        bat["chargeState"] = s.chargeState; // null on AXP192
+        bat["warning"] = s.batteryWarning;
+    }
+    else
+    {
+        bat["voltageMv"] = nullptr;
+        bat["percent"] = nullptr;
+        bat["charging"] = false;
+        bat["discharging"] = false;
+        bat["chargeState"] = nullptr;
+        bat["warning"] = nullptr;
+    }
+
+    JsonArray rails = p.createNestedArray("rails");
+    for (uint8_t i = 0; i < s.railCount; i++)
+    {
+        JsonObject r = rails.createNestedObject();
+        r["name"] = s.rails[i].name;
+        r["enabled"] = s.rails[i].enabled;
+        r["voltageMv"] = s.rails[i].voltageMv;
+        r["use"] = s.rails[i].use;
+    }
+    p["updatedMs"] = s.uptimeMs;
+}
+
+#else // no power monitoring on this board
+
+void powerUpdate() {}
+void powerStatusJson(JsonObject parent) { parent["power"] = nullptr; }
+
+#endif // AXP

@@ -300,6 +300,7 @@ void fullStatusJson(JsonObject out)
     addEnvelope(out);
     loraStatusJson(out.createNestedObject("lora"));
     gpsStatusJson(out);
+    powerStatusJson(out);
     systemStatusJson(out.createNestedObject("system"));
     tasksStatusJson(out.createNestedArray("tasks"));
     registryStatusJson(out.createNestedObject("registry"));

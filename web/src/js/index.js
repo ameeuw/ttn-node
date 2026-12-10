@@ -19,6 +19,22 @@ const post = (path, body) =>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
+const volts = (mv) => (mv === null || mv === undefined ? "–" : `${(mv / 1000).toFixed(2)} V`);
+// power.battery.warning (firmware plausibility check, see power.h)
+const BATTERY_WARNING = {
+  "implausible-voltage": "reading above Li-ion maximum: cell disconnected (protection tripped?) or missing",
+  "deeply-discharged": "deeply discharged: do not recharge, replace the cell",
+};
+// AXP2101 charger states
+const CHARGE_STATE = {
+  trickle: "trickle charging",
+  "pre-charge": "pre-charging",
+  "constant-current": "charging (constant current)",
+  "constant-voltage": "charging (constant voltage)",
+  done: "fully charged",
+  "not-charging": "not charging",
+};
+
 // RadioLib status codes that show up in the event log
 const STATUS = {
   0: "ok",
@@ -83,6 +99,8 @@ window.app = () => ({
   rebootRequired: false,
   uplink: { fPort: 1, hex: "01" },
   gps: null,
+  power: null, // PMU boards (T-Beam): power source, battery, rails; null elsewhere
+  powerChecked: false,
   map: null, // lazily loaded europe-map.js module
 
   init() {
@@ -106,6 +124,8 @@ window.app = () => ({
         this.deviceTime = s.time;
         this.lora = s.lora;
         this.system = s.system;
+        this.power = s.power;
+        this.powerChecked = true;
         this.tasks = s.tasks.slice().sort((a, b) => a.stackFree - b.stackFree);
         this.registry = [
           ...s.registry.clients.map((r) => ({ type: "http", ...r })),
@@ -116,6 +136,11 @@ window.app = () => ({
         this.uptimeMs = s.uptimeMs;
         this.deviceTime = s.time;
         this.lora = s.lora;
+      }
+      // header battery badge: keep power fresh on all tabs, but only on boards that have it
+      if (this.tab !== "system" && (!this.powerChecked || this.power)) {
+        this.power = (await api("/api/status/power")).power;
+        this.powerChecked = true;
       }
       if (this.tab === "gps" || !this.gpsChecked) {
         const g = await api("/api/status/gps");
@@ -277,6 +302,39 @@ window.app = () => ({
       },
     ];
   },
+  // Header badge: "bat 85%", "bat 3.92 V", "USB"; null without power monitoring
+  powerBadge() {
+    const p = this.power;
+    if (!p) return null;
+    const b = p.battery;
+    if (!b.present) return { text: "USB", hint: "no battery", level: "ok" };
+    const warn = b.warning ? BATTERY_WARNING[b.warning] || b.warning : null;
+    const text = warn ? "bat ?" : b.percent !== null ? `bat ${b.percent}%` : `bat ${volts(b.voltageMv)}`;
+    const low = !!warn || (!p.usb.present && ((b.percent !== null && b.percent < 15) || b.voltageMv < 3400));
+    const hint = warn ? `${volts(b.voltageMv)}: ${warn}` : `${volts(b.voltageMv)}, ${b.charging ? "charging" : p.usb.present ? "USB powered" : "discharging"}`;
+    return { text: b.charging ? `${text} \u2191` : text, hint, level: low ? "low" : "ok" };
+  },
+
+  powerCards() {
+    const p = this.power;
+    if (!p) return [];
+    const b = p.battery;
+    const charge = b.chargeState ? CHARGE_STATE[b.chargeState] || b.chargeState : b.charging ? "charging" : "not charging";
+    return [
+      { label: "Power source", value: p.source === "usb" ? "USB" : p.source === "battery" ? "Battery" : "unknown", hint: `system ${volts(p.systemVoltageMv)}` },
+      b.present
+        ? {
+            label: "Battery",
+            value: b.warning ? "check" : b.percent !== null ? `${b.percent} %` : volts(b.voltageMv),
+            hint: b.warning ? `${volts(b.voltageMv)}: ${BATTERY_WARNING[b.warning] || b.warning}` : `${volts(b.voltageMv)}, ${charge}`,
+            pct: b.percent ?? undefined,
+          }
+        : { label: "Battery", value: "none", hint: "not connected" },
+      { label: "USB input", value: p.usb.present ? volts(p.usb.voltageMv) : "not connected", hint: p.usb.present ? "VBUS" : "" },
+      { label: "Power management", value: p.pmu.model, hint: p.pmu.temperatureC !== null ? `chip temperature ${p.pmu.temperatureC} °C` : "" },
+    ];
+  },
+
   systemCards() {
     const s = this.system;
     if (!s.chip) return [];

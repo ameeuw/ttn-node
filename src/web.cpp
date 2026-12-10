@@ -73,12 +73,13 @@ void initWeb()
     server.addMiddleware(&authMiddleware); // everything: UI files and API
 
     // --- status ---
-    get("/api/status", 8192, fullStatusJson);
+    get("/api/status", 10240, fullStatusJson);
     get("/api/status/lora", 4096, [](JsonObject o) { addEnvelope(o); loraStatusJson(o.createNestedObject("lora")); });
     get("/api/status/system", 2048, [](JsonObject o) { addEnvelope(o); systemStatusJson(o.createNestedObject("system")); });
     get("/api/status/tasks", 1024, [](JsonObject o) { addEnvelope(o); tasksStatusJson(o.createNestedArray("tasks")); });
     get("/api/status/registry", 2048, [](JsonObject o) { addEnvelope(o); registryStatusJson(o.createNestedObject("registry")); });
     get("/api/status/gps", 1024, [](JsonObject o) { addEnvelope(o); gpsStatusJson(o); });
+    get("/api/status/power", 2048, [](JsonObject o) { addEnvelope(o); powerStatusJson(o); });
 
     // --- LoRaWAN ---
     get("/api/lora/uplinks", 8192, [](JsonObject o) { addEnvelope(o); lastUplinks.toJson(o.createNestedArray("items"), linkMessageJson); });

@@ -55,7 +55,9 @@ Single page (Alpine.js + Tailwind, ~30 KB gzipped, served from LittleFS):
 - **GPS** – fix, position, satellites, built-in map of Europe (works without internet).
 - **MQTT** – explorer for the device's broker (topic tree, values, history, publish), modelled
   on [MQTT-Explorer](https://github.com/thomasnordquist/MQTT-Explorer).
-- **System** – chip, uptime, WiFi, memory, tasks, registered clients, set the clock.
+- **System** – chip, uptime, WiFi, memory, power (source, battery, USB input, PMU, power rails;
+  boards with a power management chip), tasks, registered clients, set the clock. A battery
+  badge in the header shows the charge on every tab.
 - **Settings** – WiFi, LoRaWAN, MQTT and authentication (stored in NVS, apply without
   reflashing).
 
@@ -71,14 +73,35 @@ clock is not set) and `uptimeMs` (ms since boot); unknown values are `null`. Err
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/status` | `{time, uptimeMs, lora, gps, system, tasks, registry}` |
-| GET | `/api/status/lora` \| `gps` \| `system` \| `tasks` \| `registry` | one section |
+| GET | `/api/status` | `{time, uptimeMs, lora, gps, power, system, tasks, registry}` |
+| GET | `/api/status/lora` \| `gps` \| `power` \| `system` \| `tasks` \| `registry` | one section (`gps`/`power` are `null` on boards without them) |
 | GET | `/api/lora/uplinks` \| `downlinks` | last 10: `{items: [{fPort, bytes[], uptimeMs, time}]}` |
 | POST | `/api/lora/uplink` | `{fPort, hex}` – queue an uplink |
 | POST | `/api/lora/rejoin` | forget the session and join again |
 | GET / POST | `/api/config` | settings (secrets only as "set" flags) / partial update `{wifi, lora, mqtt, auth}` |
 | POST | `/api/time` | `{time}` – set the clock (UTC seconds) |
 | POST | `/api/reboot` | |
+
+### Power status
+
+Boards with a power management chip (T-Beam: AXP192 or AXP2101) report `power`; the PMU is
+read every 10 s by the status task (`POWER_UPDATE_S`):
+
+```json
+{"source": "usb", "pmu": {"model": "AXP2101", "temperatureC": 31.5},
+ "usb": {"present": true, "voltageMv": 4894}, "systemVoltageMv": 4885,
+ "battery": {"present": true, "voltageMv": 3948, "percent": 72, "charging": true,
+             "discharging": false, "chargeState": "constant-current", "warning": null},
+ "rails": [{"name": "ALDO2", "enabled": true, "voltageMv": 3300, "use": "LoRa"}],
+ "updatedMs": 99000}
+```
+
+`chargeState` (AXP2101 only): `trickle`, `pre-charge`, `constant-current`, `constant-voltage`,
+`done`, `not-charging`. `warning`: `null`, `implausible-voltage` (reading above the Li-ion
+maximum: the PMU measures its charger output, the cell is disconnected - protection tripped,
+bad contact - or missing) or `deeply-discharged` (below 3.0 V: replace, don't recharge).
+`percent` is `null` until the PMU has learnt the battery (after a full
+charge/discharge cycle) or when it is out of range.
 
 ## MQTT
 
@@ -87,7 +110,7 @@ Broker on the device: TCP **1883**, WebSocket **8080**. Published by the device
 
 | Topic | Payload |
 |---|---|
-| `<prefix>/status/lora` \| `gps` \| `system` \| `tasks` \| `registry` | same as the REST status documents, every status interval and when a client connects |
+| `<prefix>/status/lora` \| `gps` \| `power` \| `system` \| `tasks` \| `registry` | same as the REST status documents, every status interval and when a client connects |
 | `<prefix>/lora/event` | `{uptimeMs, time, event, state}` |
 | `<prefix>/lora/uplink`, `<prefix>/lora/downlink` | `{fPort, bytes[], uptimeMs, time}` |
 | `cmnd/<tasmota-topic>/time` | UTC epoch, every 180 s to registered Tasmota nodes |

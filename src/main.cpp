@@ -184,6 +184,7 @@ void setup()
   axp_print();
   delay(3000);
   setup_axp();
+  powerUpdate();
 #endif // BOARD_TBEAM
 
 #ifdef USE_RTC
@@ -240,7 +241,8 @@ void statusTask(void *parameter)
   //  - WiFi client registry every 30 s
   //  - MQTT status every Settings > MQTT > status interval (0 = off)
   //  - Tasmota time sync every 180 s (GPS runs in its own task, gps.cpp)
-  uint32_t lastRegistry = 0, lastStatus = 0, lastTimeSync = 0;
+  //  - power/battery snapshot every POWER_UPDATE_S (PMU on I2C, only read here)
+  uint32_t lastRegistry = 0, lastStatus = 0, lastTimeSync = 0, lastPower = 0;
   bool first = true;
 
   while (true)
@@ -251,6 +253,12 @@ void statusTask(void *parameter)
     {
       lastRegistry = nowS;
       updateClientRegistry();
+    }
+
+    if (nowS - lastPower >= POWER_UPDATE_S)
+    {
+      lastPower = nowS;
+      powerUpdate();
     }
 
     uint32_t interval = nodeConfig.statusIntervalS;

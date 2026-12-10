@@ -30,6 +30,14 @@
           </template>
         </nav>
         <div class="ml-auto flex items-center gap-3">
+          <template x-if="powerBadge()">
+            <span
+              class="rounded-full px-2 py-0.5 text-xs font-medium"
+              :class="powerBadge().level === 'low' ? 'bg-red-600/20 text-red-700 dark:text-red-400' : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'"
+              :title="powerBadge().hint"
+              x-text="powerBadge().text"
+            ></span>
+          </template>
           <span
             class="rounded-full px-2 py-0.5 text-xs font-medium"
             :class="lora.joined ? 'bg-green-600/20 text-green-700 dark:text-green-400' : 'bg-amber-500/20 text-amber-700 dark:text-amber-400'"
@@ -256,6 +264,39 @@
             </div>
           </template>
         </div>
+
+        <template x-if="power">
+          <div class="space-y-3">
+            <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <template x-for="c in powerCards()" :key="c.label">
+                <div class="card">
+                  <div class="label" x-text="c.label"></div>
+                  <div class="value" x-text="c.value"></div>
+                  <div class="hint" x-text="c.hint"></div>
+                  <div x-show="c.pct !== undefined" class="mt-2 h-1.5 rounded bg-slate-200 dark:bg-slate-700">
+                    <div class="h-1.5 rounded" :class="c.pct < 15 ? 'bg-red-600' : 'bg-green-600'" :style="`width: ${c.pct}%`"></div>
+                  </div>
+                </div>
+              </template>
+            </div>
+            <div class="card">
+              <h2>Power rails</h2>
+              <table>
+                <thead><tr><th>rail</th><th>state</th><th>voltage</th><th>powers</th></tr></thead>
+                <tbody>
+                  <template x-for="r in power.rails" :key="r.name">
+                    <tr :class="r.enabled ? '' : 'text-slate-400'">
+                      <td class="font-mono" x-text="r.name"></td>
+                      <td x-text="r.enabled ? 'on' : 'off'"></td>
+                      <td x-text="r.enabled ? (r.voltageMv / 1000).toFixed(2) + ' V' : '–'"></td>
+                      <td x-text="r.use || ''"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </template>
 
         <div class="card flex flex-wrap items-center gap-4">
           <div>
