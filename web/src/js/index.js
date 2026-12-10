@@ -19,6 +19,14 @@ const post = (path, body) =>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
+// GPS map zoom
+const DETAIL_ZOOM = 3; // 1:10m outlines, lakes, rivers, towns from this zoom (~1500 km across)
+const LOCAL_ZOOM = 12; // built-up areas and roads from this zoom (~380 km across)
+const MAX_LABELS = 40;
+const MAX_ZOOM = 300; // ~15 km across
+const POSITION_ZOOM = 60; // "center on position": ~75 km across
+const KM_PER_DEG_LAT = 111.2;
+
 const volts = (mv) => (mv === null || mv === undefined ? "–" : `${(mv / 1000).toFixed(2)} V`);
 // power.battery.warning (firmware plausibility check, see power.h)
 const BATTERY_WARNING = {
@@ -102,6 +110,11 @@ window.app = () => ({
   power: null, // PMU boards (T-Beam): power source, battery, rails; null elsewhere
   powerChecked: false,
   map: null, // lazily loaded europe-map.js module
+  mapDetail: null, // lazily loaded europe-map-detail.js (from DETAIL_ZOOM)
+  mapLocal: null, // lazily loaded europe-map-local.js (from LOCAL_ZOOM)
+  mapLoading: false,
+  mapView: null, // visible part of the map {x, y, w, h} in map units; null = whole map
+  mapResize: 0, // bumped on window resize: labels and scale bar depend on the rendered size
 
   init() {
     this.$watch("tab", (v) => history.replaceState(null, "", `#${v}`));
@@ -110,6 +123,7 @@ window.app = () => ({
       if (this.allTabs.some((x) => x.id === t)) this.tab = t;
     });
     this.$watch("dark", (v) => localStorage.setItem("dark", v));
+    window.addEventListener("resize", () => this.mapResize++);
     this.loadConfig();
     this.refresh();
     setInterval(() => this.refresh(), 5000);
@@ -259,6 +273,157 @@ window.app = () => ({
       return "";
     }
   },
+  // ---- GPS map: zoom and pan ----
+  // The map is one SVG; zooming changes its viewBox. From DETAIL_ZOOM the 1:10m outlines,
+  // lakes, rivers and towns replace the 1:50m overview; from LOCAL_ZOOM built-up areas and
+  // roads are added. Both layer files are only downloaded when first needed.
+  mapBox() {
+    const e = this.map.EUROPE;
+    return this.mapView || { x: 0, y: 0, w: e.width, h: e.height };
+  },
+  mapZoom() {
+    return this.map ? this.map.EUROPE.width / this.mapBox().w : 1;
+  },
+  showDetail() {
+    return !!this.mapDetail && this.mapZoom() >= DETAIL_ZOOM;
+  },
+  showLocal() {
+    return !!this.mapLocal && this.mapZoom() >= LOCAL_ZOOM;
+  },
+  mapLoadLayers() {
+    const zoom = this.mapZoom();
+    const want = [];
+    if (zoom >= DETAIL_ZOOM && !this.mapDetail) want.push(["mapDetail", () => import(/* webpackChunkName: "europe-map-detail" */ "./europe-map-detail")]);
+    if (zoom >= LOCAL_ZOOM && !this.mapLocal) want.push(["mapLocal", () => import(/* webpackChunkName: "europe-map-local" */ "./europe-map-local")]);
+    if (!want.length || this.mapLoading) return;
+    this.mapLoading = true;
+    Promise.all(want.map(([key, load]) => load().then((m) => (this[key] = m))))
+      .catch(() => this.notify("Could not load the detailed map", true))
+      .finally(() => {
+        this.mapLoading = false;
+        this.mapLoadLayers(); // zoomed further while loading
+      });
+  },
+  setMapView(x, y, w) {
+    const e = this.map.EUROPE;
+    w = Math.min(e.width, Math.max(e.width / MAX_ZOOM, w));
+    const h = (w * e.height) / e.width;
+    x = Math.max(0, Math.min(e.width - w, x));
+    y = Math.max(0, Math.min(e.height - h, y));
+    this.mapView = { x, y, w, h };
+    this.mapLoadLayers();
+  },
+  // Zoom by factor f, keeping map point (px, py) under the same screen position
+  mapZoomAt(f, px, py) {
+    const v = this.mapBox();
+    const e = this.map.EUROPE;
+    // clamp the factor first: clamping the width afterwards would move the anchor point
+    f = Math.min(f, v.w / (e.width / MAX_ZOOM));
+    f = Math.max(f, v.w / e.width);
+    this.setMapView(px - (px - v.x) / f, py - (py - v.y) / f, v.w / f);
+  },
+  mapZoomCenter(f) {
+    const v = this.mapBox();
+    this.mapZoomAt(f, v.x + v.w / 2, v.y + v.h / 2);
+  },
+  mapReset() {
+    this.mapView = null;
+  },
+  mapCenterOnPosition() {
+    const pt = this.gpsPoint();
+    if (!pt?.inside) return;
+    const w = this.map.EUROPE.width / POSITION_ZOOM;
+    const h = (w * this.map.EUROPE.height) / this.map.EUROPE.width;
+    this.setMapView(pt.x - w / 2, pt.y - h / 2, w);
+  },
+  // Screen pixels per map unit (the SVG keeps its aspect ratio)
+  mapPxPerUnit(el) {
+    const v = this.mapBox();
+    return Math.min(el.clientWidth / v.w, el.clientHeight / v.h) || 1;
+  },
+  mapClientToMap(el, cx, cy) {
+    const r = el.getBoundingClientRect();
+    const v = this.mapBox();
+    const k = this.mapPxPerUnit(el);
+    // centred content (preserveAspectRatio xMidYMid meet)
+    const ox = (r.width - v.w * k) / 2, oy = (r.height - v.h * k) / 2;
+    return [v.x + (cx - r.left - ox) / k, v.y + (cy - r.top - oy) / k];
+  },
+  mapWheel(ev) {
+    const [px, py] = this.mapClientToMap(ev.currentTarget, ev.clientX, ev.clientY);
+    this.mapZoomAt(Math.exp(-ev.deltaY * 0.002), px, py);
+  },
+  mapDblClick(ev) {
+    const [px, py] = this.mapClientToMap(ev.currentTarget, ev.clientX, ev.clientY);
+    this.mapZoomAt(ev.shiftKey ? 0.5 : 2, px, py);
+  },
+  // Drag to pan, two fingers to pinch-zoom. Pointer state lives on the element (not reactive).
+  mapPointerDown(ev) {
+    const el = ev.currentTarget;
+    el.setPointerCapture(ev.pointerId);
+    (el._pointers ||= new Map()).set(ev.pointerId, [ev.clientX, ev.clientY]);
+  },
+  mapPointerMove(ev) {
+    const el = ev.currentTarget;
+    const pts = el._pointers;
+    if (!pts?.has(ev.pointerId)) return;
+    const prev = [...pts.values()];
+    const [lx, ly] = pts.get(ev.pointerId);
+    pts.set(ev.pointerId, [ev.clientX, ev.clientY]);
+    if (pts.size === 1) {
+      const k = this.mapPxPerUnit(el);
+      const v = this.mapBox();
+      this.setMapView(v.x - (ev.clientX - lx) / k, v.y - (ev.clientY - ly) / k, v.w);
+    } else if (pts.size === 2) {
+      const now = [...pts.values()];
+      const dist = (a) => Math.hypot(a[0][0] - a[1][0], a[0][1] - a[1][1]);
+      const f = dist(now) / (dist(prev) || 1);
+      const [px, py] = this.mapClientToMap(el, (now[0][0] + now[1][0]) / 2, (now[0][1] + now[1][1]) / 2);
+      this.mapZoomAt(f, px, py);
+    }
+  },
+  mapPointerUp(ev) {
+    ev.currentTarget._pointers?.delete(ev.pointerId);
+  },
+  // Scale bar: a round distance that is at most ~120 px long
+  mapScale(el) {
+    if (!el || !this.map) return null;
+    void this.mapView, this.mapResize;
+    const pxPerKm = this.mapPxPerUnit(el) * (this.map.EUROPE.scale / KM_PER_DEG_LAT);
+    const km = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].filter((d) => d * pxPerKm <= 120).pop() || 1;
+    return { label: `${km} km`, px: Math.round(km * pxPerKm) };
+  },
+  // Town labels: drawn by hand into the SVG (no Alpine templates inside <svg>). Only towns in
+  // view, more of them (by Natural Earth scalerank) the further in, skipping overlapping labels.
+  renderPlaces(g, svg) {
+    const d = this.mapDetail;
+    if (!d || !svg || !this.showDetail()) return (g.innerHTML = "");
+    const v = this.mapBox();
+    const k = this.mapPxPerUnit(svg); // px per map unit
+    const f = d.DETAIL_FACTOR;
+    const maxRank = Math.min(10, Math.floor(Math.log2(this.mapZoom()) * 1.8));
+    const fontPx = 12;
+    const placed = [];
+    let out = "";
+    for (const [name, dx, dy, rank] of d.PLACES) {
+      if (rank > maxRank) break; // sorted by rank
+      const x = dx / f, y = dy / f;
+      if (x < v.x || x > v.x + v.w || y < v.y || y > v.y + v.h) continue;
+      // label box in screen px, right of the dot
+      const bx = (x - v.x) * k + 4, by = (y - v.y) * k - fontPx / 2, bw = name.length * fontPx * 0.58, bh = fontPx;
+      if (placed.some((p) => bx < p[0] + p[2] && bx + bw > p[0] && by < p[1] + p[3] && by + bh > p[1])) continue;
+      placed.push([bx - 4, by, bw + 4, bh]);
+      const esc = name.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      out += `<circle cx="${x}" cy="${y}" r="${2 / k}" class="map-place-dot"/>` + `<text x="${x + 4 / k}" y="${y}" dy="0.35em" font-size="${fontPx / k}" stroke-width="${3 / k}" class="map-place">${esc}</text>`;
+      if (placed.length >= MAX_LABELS) break;
+    }
+    g.innerHTML = out;
+  },
+  // Marker radius in map units for a constant size on screen
+  markerR(px) {
+    return this.map ? (px * this.mapBox().w) / this.map.EUROPE.width : px;
+  },
+
   // ---- GPS ----
   gpsPoint() {
     const p = this.gps?.position;

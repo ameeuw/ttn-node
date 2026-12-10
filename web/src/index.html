@@ -152,17 +152,49 @@
             <span class="hint" x-show="!gps?.position">no position yet: the receiver needs a clear view of the sky (a cold start can take several minutes)</span>
           </div>
           <template x-if="map">
-            <!-- viewBox set via JS: the HTML parser lowercases a bound :viewBox attribute, which SVG ignores -->
-            <svg x-effect="$el.setAttribute('viewBox', `0 0 ${map.EUROPE.width} ${map.EUROPE.height}`)" class="mx-auto block max-h-[70vh] w-full max-w-3xl rounded bg-sky-100 dark:bg-slate-900">
-              <path :d="map.EUROPE_PATH" class="fill-white stroke-slate-400 dark:fill-slate-700 dark:stroke-slate-500" stroke-width="0.4" stroke-linejoin="round" />
-              <!-- no <template> inside <svg>: Alpine would create the circles outside the SVG namespace -->
-              <g x-show="gpsPoint()?.inside">
-                <circle :cx="gpsPoint()?.x || 0" :cy="gpsPoint()?.y || 0" r="9" :class="gps?.fix ? 'fill-blue-500/30 animate-ping' : 'fill-slate-500/20'" style="transform-box: fill-box; transform-origin: center" />
-                <circle :cx="gpsPoint()?.x || 0" :cy="gpsPoint()?.y || 0" r="4" :class="gps?.fix ? 'fill-blue-600' : 'fill-slate-500'" class="stroke-white" stroke-width="1.2" />
-              </g>
-            </svg>
+            <div class="relative mx-auto max-w-3xl">
+              <!-- viewBox set via JS: the HTML parser lowercases a bound :viewBox attribute, which SVG ignores -->
+              <svg
+                x-ref="mapSvg"
+                x-effect="const v = mapBox(); $el.setAttribute('viewBox', `${v.x} ${v.y} ${v.w} ${v.h}`)"
+                class="block max-h-[70vh] w-full cursor-grab touch-none select-none rounded bg-sky-100 active:cursor-grabbing dark:bg-slate-900"
+                @wheel.prevent="mapWheel($event)"
+                @dblclick.prevent="mapDblClick($event)"
+                @pointerdown="mapPointerDown($event)"
+                @pointermove="mapPointerMove($event)"
+                @pointerup="mapPointerUp($event)"
+                @pointercancel="mapPointerUp($event)"
+              >
+                <path :display="showDetail() ? 'none' : 'inline'" :d="map.EUROPE_PATH" class="fill-white stroke-slate-400 dark:fill-slate-700 dark:stroke-slate-500" stroke-width="0.8" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+                <g :display="showDetail() ? 'inline' : 'none'" :transform="mapDetail ? `scale(${1 / mapDetail.DETAIL_FACTOR})` : ''" stroke-linejoin="round" stroke-linecap="round">
+                  <path :d="mapDetail ? mapDetail.BORDERS : ''" class="fill-white stroke-slate-400 dark:fill-slate-700 dark:stroke-slate-500" stroke-width="0.8" vector-effect="non-scaling-stroke" />
+                  <path :display="showLocal() ? 'inline' : 'none'" :d="mapLocal ? mapLocal.URBAN : ''" class="fill-amber-100 dark:fill-slate-600" stroke="none" />
+                  <path :d="mapDetail ? mapDetail.LAKES : ''" class="fill-sky-100 stroke-sky-300 dark:fill-slate-900 dark:stroke-slate-700" stroke-width="0.6" vector-effect="non-scaling-stroke" />
+                  <path :d="mapDetail ? mapDetail.RIVERS : ''" class="stroke-sky-400 dark:stroke-sky-800" fill="none" stroke-width="1" vector-effect="non-scaling-stroke" />
+                  <path :display="showLocal() ? 'inline' : 'none'" :d="mapLocal ? mapLocal.ROADS : ''" class="stroke-amber-500/70 dark:stroke-amber-700/70" fill="none" stroke-width="1.2" vector-effect="non-scaling-stroke" />
+                </g>
+                <g x-effect="void mapView, mapDetail, mapResize; renderPlaces($el, $refs.mapSvg)"></g>
+                <!-- inside <svg>: no <template> (Alpine would create elements outside the SVG namespace) and no
+                     x-show (its hide logic fails on SVG elements): use the display attribute -->
+                <g :display="gpsPoint()?.inside ? 'inline' : 'none'">
+                  <circle :cx="gpsPoint()?.x || 0" :cy="gpsPoint()?.y || 0" :r="markerR(9)" :class="gps?.fix ? 'fill-blue-500/30 animate-ping' : 'fill-slate-500/20'" style="transform-box: fill-box; transform-origin: center" />
+                  <circle :cx="gpsPoint()?.x || 0" :cy="gpsPoint()?.y || 0" :r="markerR(4)" :class="gps?.fix ? 'fill-blue-600' : 'fill-slate-500'" class="stroke-white" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+                </g>
+              </svg>
+              <div class="absolute right-2 top-2 flex flex-col gap-1">
+                <button class="map-btn" title="Zoom in" @click="mapZoomCenter(2)">+</button>
+                <button class="map-btn" title="Zoom out" @click="mapZoomCenter(0.5)">&minus;</button>
+                <button class="map-btn" title="Zoom to position" :class="gpsPoint()?.inside ? '' : 'hidden'" @click="mapCenterOnPosition()">&#9678;</button>
+                <button class="map-btn" title="Whole map" @click="mapReset()">&#8634;</button>
+              </div>
+              <div class="pointer-events-none absolute bottom-2 left-2 rounded bg-white/80 px-1.5 py-0.5 text-xs text-slate-700 dark:bg-slate-800/80 dark:text-slate-300" x-data="{ s: null }" x-effect="s = mapScale($refs.mapSvg)">
+                <div class="h-1 border-x-2 border-b-2 border-current" :style="`width: ${s?.px || 0}px`"></div>
+                <span x-text="s?.label"></span>
+                <span :class="mapLoading ? '' : 'hidden'"> &middot; loading detail&hellip;</span>
+              </div>
+            </div>
           </template>
-          <p class="hint mt-2">Map: Natural Earth (public domain). The device has no internet access on its own access point, so the map is built in.</p>
+          <p class="hint mt-2">Scroll, pinch or double-click to zoom (shift + double-click zooms out), drag to move. Map: Natural Earth (public domain): borders, rivers, lakes and towns down to ~1 km, roads and built-up areas from ~400 km across. The device has no internet access on its own access point, so the map is built in.</p>
         </div>
       </section>
 
