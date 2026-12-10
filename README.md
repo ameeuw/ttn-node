@@ -17,6 +17,7 @@ Tasmota nodes ──MQTT──▶ ttn-node ──LoRaWAN──▶ TTN
 |---|---|---|---|
 | `tbeam` | TTGO T-Beam (v1.x) | SX1276 | AXP192/AXP2101 PMU, GPS (NEO-6M), SSD1306 |
 | `tbeam-1w` | LilyGO T-Beam 1W (ESP32-S3) | SX1262 + 1 W PA + LNA | GPS (L76K), SH1106, 16 MB flash, 8 MB PSRAM |
+| `heltec-wireless-paper` | Heltec Wireless Paper (ESP32-S3) | SX1262 | 2.13" e-paper (panel per board revision: `EPAPER_PANEL`), 8 MB flash |
 | `ttgo-lora32-v2` | TTGO LoRa32 v2.0 | SX1276 | SSD1306, DS1307 RTC (DIO1 must be wired to GPIO33) |
 | `lopy` | Pycom LoPy (LoPy4: `RADIO_SX1276`) | SX1272 | – |
 | `lolin_d32` | WEMOS LOLIN D32 | – | web/MQTT development only, LoRaWAN disabled |

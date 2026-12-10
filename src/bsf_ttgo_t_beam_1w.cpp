@@ -40,7 +40,7 @@ SerialPort_t &serial = Serial;
 #ifdef USE_DISPLAY
 // SH1106 OLED on I2C SDA 8 / SCL 9.
 U8X8_SH1106_128X64_NONAME_HW_I2C displayImpl(/*rst*/ U8X8_PIN_NONE, /*scl*/ TBEAM1W_I2C_SCL, /*sda*/ TBEAM1W_I2C_SDA);
-U8X8 &display = displayImpl;
+Display_t &display = displayImpl;
 #endif
 
 bool boardInit(InitType initType)

@@ -230,7 +230,9 @@ uint8_t transmitSymbol[8] = {0x18, 0x18, 0x00, 0x24, 0x99, 0x42, 0x3c, 0x00};
 void initDisplay()
 {
     display.begin();
+#ifndef USE_EPAPER
     display.setFont(u8x8_font_victoriamedium8_r);
+#endif
 }
 
 void displayTxSymbol(bool visible = true)

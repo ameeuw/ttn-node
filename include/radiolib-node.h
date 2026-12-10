@@ -36,7 +36,14 @@ extern SerialPort_t &serial;
 #endif
 
 #ifdef USE_DISPLAY
-extern U8X8 &display;
+// U8x8 OLEDs, or an U8x8-compatible text console on e-paper boards (USE_EPAPER)
+#ifdef USE_EPAPER
+#include "epaper-console.h"
+typedef EPaperConsole Display_t;
+#else
+typedef U8X8 Display_t;
+#endif
+extern Display_t &display;
 #endif
 
 // ---------------------------------------------------------------------------

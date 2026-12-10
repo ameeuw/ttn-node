@@ -16,7 +16,7 @@ SerialPort_t &serial = Serial;
 #ifdef USE_DISPLAY
 // SSD1306 OLED (no reset) on the default I2C pins (shared with the AXP PMU).
 U8X8_SSD1306_128X64_NONAME_HW_I2C displayImpl(/*rst*/ U8X8_PIN_NONE, /*scl*/ SCL, /*sda*/ SDA);
-U8X8 &display = displayImpl;
+Display_t &display = displayImpl;
 #endif
 
 bool boardInit(InitType initType)
