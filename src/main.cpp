@@ -178,6 +178,7 @@ void setup()
 {
   serial.begin(MONITOR_SPEED);
   loadConfig();
+  payloadsInit();
 
 #ifdef BOARD_TBEAM
   startup_axp();
@@ -242,6 +243,7 @@ void statusTask(void *parameter)
   //  - MQTT status every Settings > MQTT > status interval (0 = off)
   //  - Tasmota time sync every 180 s (GPS runs in its own task, gps.cpp)
   //  - power/battery snapshot every POWER_UPDATE_S (PMU on I2C, only read here)
+  //  - configurable payloads with gps/interval sources (payloads.cpp), checked every second
   uint32_t lastRegistry = 0, lastStatus = 0, lastTimeSync = 0, lastPower = 0;
   bool first = true;
 
@@ -274,6 +276,8 @@ void statusTask(void *parameter)
       lastTimeSync = nowS;
       updateNodeTime();
     }
+
+    payloadsTick();
 
     first = false;
     vTaskDelay(pdMS_TO_TICKS(1000));

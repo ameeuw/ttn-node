@@ -1,9 +1,11 @@
 import "../css/style.css";
 import Alpine from "alpinejs";
-import { decodeUplink } from "../../../payload-formatters/dist/uplink-formatters";
+import { decode as decodePayload } from "../../../payload-formatters/src/codec";
 import { mqttExplorer } from "./mqtt-explorer";
+import { payloadEditor } from "./payloads";
 
 window.mqttExplorer = mqttExplorer;
+window.payloadEditor = payloadEditor;
 
 // During `npm start` the dev server proxies the API to the board (see webpack.config.js).
 const api = (path, options) =>
@@ -79,6 +81,7 @@ window.app = () => ({
     { id: "lora", label: "LoRaWAN" },
     { id: "gps", label: "GPS" },
     { id: "mqtt", label: "MQTT" },
+    { id: "payloads", label: "Payloads" },
     { id: "system", label: "System" },
     { id: "settings", label: "Settings" },
   ],
@@ -87,7 +90,7 @@ window.app = () => ({
     return this.allTabs.filter((t) => t.id !== "gps" || this.hasGps);
   },
   // #lora / #gps / #system / #settings in the URL select the tab (bookmarkable, survives reload)
-  tab: ["lora", "gps", "mqtt", "system", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "lora",
+  tab: ["lora", "gps", "mqtt", "payloads", "system", "settings"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "lora",
   dark: localStorage.getItem("dark") !== "false",
   online: true,
   busy: false,
@@ -106,6 +109,7 @@ window.app = () => ({
   form: { wifi: {}, lora: {}, mqtt: {}, auth: {} },
   rebootRequired: false,
   uplink: { fPort: 1, hex: "01" },
+  payloadDefs: [], // saved payload definitions (set by the Payloads tab), for decoding uplinks
   gps: null,
   power: null, // PMU boards (T-Beam): power source, battery, rails; null elsewhere
   powerChecked: false,
@@ -265,10 +269,13 @@ window.app = () => ({
   localTime(t) {
     return t ? new Date(t * 1000).toLocaleString() : "";
   },
-  decode(m) {
+  // Uplinks are decoded with the saved payload definitions (same codec as the TTN formatter).
+  decode(m, isUplink) {
+    if (!isUplink) return "";
     try {
-      const r = decodeUplink({ fPort: m.fPort, bytes: m.bytes });
-      return r.data ? JSON.stringify(r.data, null, 1) : "";
+      const r = decodePayload(this.payloadDefs, m.fPort, m.bytes);
+      if (r.errors) return r.errors.join("\n");
+      return Object.keys(r.data).length ? JSON.stringify(r.data, null, 1) : "";
     } catch (e) {
       return "";
     }

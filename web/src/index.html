@@ -19,7 +19,7 @@
           <span class="text-lg font-semibold">ttn-node</span>
           <span class="text-slate-500" x-text="config.wifi?.hostname"></span>
         </div>
-        <nav class="flex gap-1">
+        <nav class="flex flex-wrap gap-1">
           <template x-for="t in tabs" :key="t.id">
             <button
               class="rounded px-3 py-1.5"
@@ -111,7 +111,7 @@
         </div>
 
         <div class="grid gap-4 lg:grid-cols-2">
-          <template x-for="list in [{title: 'Last uplinks', rows: uplinks}, {title: 'Last downlinks', rows: downlinks}]" :key="list.title">
+          <template x-for="list in [{title: 'Last uplinks', rows: uplinks, up: true}, {title: 'Last downlinks', rows: downlinks, up: false}]" :key="list.title">
             <div class="card">
               <h2 x-text="list.title"></h2>
               <table>
@@ -122,7 +122,7 @@
                       <td :title="localTime(m.time)" x-text="ago(m.uptimeMs)"></td>
                       <td x-text="m.fPort"></td>
                       <td class="break-all font-mono text-xs" x-text="hex(m.bytes)"></td>
-                      <td><pre class="text-xs" x-text="decode(m)"></pre></td>
+                      <td><pre class="text-xs" x-text="decode(m, list.up)"></pre></td>
                     </tr>
                   </template>
                 </tbody>
@@ -278,6 +278,181 @@
                 <button class="btn ml-auto" :disabled="state !== 'connected'">Publish</button>
               </div>
             </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= Payloads ================= -->
+      <section x-show="tab === 'payloads'" x-data="payloadEditor()" x-init="initPayloads()" class="space-y-4">
+        <div class="card space-y-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="mb-0 mr-auto">Uplink payloads</h2>
+            <span class="hint" x-show="defaults && !dirty">built-in defaults</span>
+            <span class="text-xs text-amber-600 dark:text-amber-400" x-show="dirty">unsaved changes</span>
+            <button class="btn-sm" @click="addPayload()">+ New</button>
+            <button class="btn-sm" @click="discard()" :disabled="!dirty">Discard</button>
+            <button class="btn" @click="save()" :disabled="busy || !dirty || !!validation">Save</button>
+          </div>
+          <p class="text-xs text-red-600 dark:text-red-400" x-show="dirty && validation" x-text="validation"></p>
+          <div class="overflow-x-auto">
+            <table>
+              <thead><tr><th>on</th><th>payload</th><th>fPort</th><th>source</th><th>size</th><th>state</th></tr></thead>
+              <tbody>
+                <template x-for="(d, i) in draft" :key="i">
+                  <tr class="cursor-pointer" :class="i === sel ? 'bg-blue-500/10' : 'hover:bg-slate-500/5'" @click="select(i)">
+                    <td @click.stop><input type="checkbox" x-model="d.enabled" /></td>
+                    <td><span class="font-mono" x-text="d.id"></span> <span class="hint" x-text="d.name"></span></td>
+                    <td x-text="d.fPort"></td>
+                    <td class="min-w-[9rem]" x-text="sourceText(d)"></td>
+                    <td :class="size(d) > 51 ? 'text-amber-600 dark:text-amber-400' : ''" :title="drText(d)" x-text="size(d) + ' B'"></td>
+                    <td class="text-xs" x-text="stateText(d)"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <p class="hint">
+            Payloads are queued when their source has new data and sent one at a time, at most every
+            <span x-text="config.lora?.uplinkInterval"></span>&nbsp;s (Settings &gt; LoRaWAN); a newer message replaces one that
+            is still waiting. Changes apply immediately after saving.
+          </p>
+        </div>
+
+        <template x-if="current">
+          <div class="space-y-4">
+            <!-- editor -->
+            <div class="card space-y-3">
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="mb-0 mr-auto">Definition</h2>
+                <button class="btn-sm" @click="duplicatePayload()">Duplicate</button>
+                <button class="btn-sm text-red-600 dark:text-red-400" @click="removePayload()">Remove</button>
+              </div>
+              <div class="flex flex-wrap gap-3">
+                <label class="field w-36">ID<input class="font-mono" x-model="current.id" maxlength="16" /></label>
+                <label class="field min-w-[10rem] flex-1">Name<input x-model="current.name" maxlength="32" /></label>
+                <label class="field w-20">fPort<input type="number" min="1" max="223" x-model.number="current.fPort" /></label>
+                <label class="mt-5 flex items-center gap-2"><input type="checkbox" x-model="current.enabled" /> enabled</label>
+              </div>
+              <div class="flex flex-wrap gap-3">
+                <label class="field w-36">Source
+                  <select :value="current.source.type" @change="setSourceType($event.target.value)">
+                    <option value="mqtt">MQTT topic</option>
+                    <option value="gps" :disabled="!sources.gps">GPS position</option>
+                    <option value="interval">Interval (status)</option>
+                  </select>
+                </label>
+                <template x-if="current.source.type === 'mqtt'">
+                  <div class="flex flex-1 flex-wrap gap-3">
+                    <label class="field min-w-[12rem] flex-1">Topic (+ and # wildcards)<input class="font-mono" x-model="current.source.topic" maxlength="64" @change="loadPreview()" /></label>
+                    <label class="field w-32">JSON root<input class="font-mono" x-model="current.source.root" maxlength="32" placeholder="e.g. StatusSNS" /></label>
+                    <label class="field w-32">Min. interval (s)<input type="number" min="0" max="86400" x-model.number="current.source.minInterval" /></label>
+                  </div>
+                </template>
+                <template x-if="current.source.type !== 'mqtt'">
+                  <label class="field w-32">Interval (s)<input type="number" min="30" max="86400" x-model.number="current.source.interval" /></label>
+                </template>
+              </div>
+              <p class="hint" x-show="current.source.type === 'mqtt'">
+                Paths refer to the JSON message (inside the root object if it exists, e.g. Tasmota STATUS8 answers wrap
+                the sensors in <span class="font-mono">StatusSNS</span>). Messages over
+                <span x-text="limits.maxMqttMessage"></span> bytes are ignored.
+              </p>
+              <p class="hint" x-show="current.source.type !== 'mqtt'">
+                Paths refer to the device status <span class="font-mono">{gps, power, system, lora}</span> as in
+                <span class="font-mono">/api/status</span>.
+                <span x-show="current.source.type === 'gps'">Sent only with a GPS fix outside the geofences.</span>
+              </p>
+
+              <div class="overflow-x-auto">
+                <table>
+                  <thead><tr><th>field</th><th>path</th><th>type</th><th>scale</th><th>offset</th><th>bytes</th><th></th></tr></thead>
+                  <tbody>
+                    <template x-for="(f, i) in current.fields" :key="i">
+                      <tr>
+                        <td><input class="cell w-44 font-mono" x-model="f.name" maxlength="24" /></td>
+                        <td><input class="cell w-full min-w-[12rem] font-mono" x-model="f.path" list="payload-paths" maxlength="64" /></td>
+                        <td>
+                          <select class="cell" x-model="f.type">
+                            <template x-for="t in types" :key="t"><option :value="t" x-text="t" :selected="t === f.type"></option></template>
+                          </select>
+                        </td>
+                        <td><input class="cell w-24" type="number" step="any" x-model.number="f.scale" placeholder="1" /></td>
+                        <td><input class="cell w-20" type="number" step="any" x-model.number="f.offset" placeholder="0" /></td>
+                        <td class="text-xs" x-text="typeSize(f.type)"></td>
+                        <td class="whitespace-nowrap">
+                          <button class="icon-btn" title="up" @click="moveField(i, -1)">↑</button>
+                          <button class="icon-btn" title="down" @click="moveField(i, 1)">↓</button>
+                          <button class="icon-btn text-red-600 dark:text-red-400" title="remove" @click="removeField(i)">✕</button>
+                        </td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+              <datalist id="payload-paths">
+                <template x-for="p in pathOptions()" :key="p.path"><option :value="p.path" x-text="fmt(p.value)"></option></template>
+              </datalist>
+              <div class="flex flex-wrap items-center gap-3">
+                <button class="btn-sm" @click="addField()">+ Field</button>
+                <span class="text-xs" :class="size(current) > 51 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500'"
+                      x-text="size(current) + ' bytes, ' + drText(current)"></span>
+              </div>
+              <p class="hint">
+                Integers carry round((value − offset) × scale), e.g. 21.37 °C as i16 with scale 100. The largest value of a
+                type means "no value" (null). <span class="font-mono">$time</span>, <span class="font-mono">$counter</span>,
+                <span class="font-mono">$uptime</span> are filled in by the device.
+              </p>
+            </div>
+
+            <!-- preview -->
+            <div class="card space-y-3">
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="mb-0 mr-auto">Preview</h2>
+                <button class="btn-sm" @click="loadPreview()" title="last MQTT message / current status">Current data</button>
+                <button class="btn-sm" @click="loadPreview(true)">Encode input</button>
+                <button class="btn-sm" @click="loadPreview(true, true)" :disabled="!lora.joined" title="queue this uplink now">Send</button>
+              </div>
+              <p class="text-xs text-amber-600 dark:text-amber-400" x-show="preview.error" x-text="preview.error"></p>
+              <div class="grid gap-4 md:grid-cols-2">
+              <label class="field">Input (JSON)
+                <textarea class="h-72 rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs text-slate-800 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
+                          x-model="preview.input" spellcheck="false"></textarea>
+              </label>
+              <template x-if="previewRows().length">
+                <div class="space-y-2">
+                  <table>
+                    <thead><tr><th>field</th><th>value</th><th>decoded</th></tr></thead>
+                    <tbody>
+                      <template x-for="r in previewRows()" :key="r.name">
+                        <tr>
+                          <td class="font-mono text-xs" x-text="r.name"></td>
+                          <td x-text="fmt(r.input)"></td>
+                          <td x-text="fmt(r.decoded)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <div class="break-all font-mono text-xs" x-text="hexBytes(preview.result.bytes)"></div>
+                  <p class="text-xs" :class="encoderCheck() === false ? 'text-red-600 dark:text-red-400' : 'text-slate-500'"
+                     x-text="preview.result.size + ' bytes' + (encoderCheck() === false ? ' – device and web encoder disagree!' : '')"></p>
+                </div>
+              </template>
+              </div>
+              <p class="hint">Encoded on the device with the definition as edited here (not yet saved).</p>
+            </div>
+          </div>
+        </template>
+
+        <div class="card space-y-3">
+          <h2>TTN uplink formatter</h2>
+          <p class="hint">
+            Decodes all saved payloads by fPort. Paste it into the TTN console (Application &gt; Payload formatters &gt;
+            Uplink &gt; Custom Javascript formatter) and update it there after every change of the definitions.
+          </p>
+          <div class="flex flex-wrap gap-2">
+            <button class="btn-sm" @click="copyFormatter()">Copy</button>
+            <button class="btn-sm" @click="downloadFormatter()">Download</button>
+            <button class="btn-sm btn-warn-sm ml-auto" @click="resetDefaults()">Reset to defaults</button>
           </div>
         </div>
       </section>

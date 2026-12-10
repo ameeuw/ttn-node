@@ -501,9 +501,14 @@ void radioLibTask(void *parameter)
             attempt = 0;
         }
 
+        // Manual uplinks (web UI/API) first, then the payload that has waited longest.
         linkMessage *msg;
         if (xQueueReceive(uplinkQueue, &msg, pdMS_TO_TICKS(1000)) != pdTRUE)
-            continue;
+        {
+            msg = payloadsTakeUplink();
+            if (!msg)
+                continue;
+        }
 
         sendUplink(msg);
         vPortFree(msg->data);

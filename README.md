@@ -51,12 +51,14 @@ DevNonces of the device in the TTN console.
 Single page (Alpine.js + Tailwind, ~30 KB gzipped, served from LittleFS):
 
 - **LoRaWAN** – session, data rate, frame counters, last downlink, link check, event log, last
-  up-/downlinks decoded with the payload formatters; send an uplink, rejoin.
+  uplinks decoded with the payload definitions; send an uplink, rejoin.
 - **GPS** – fix, position, satellites, built-in map of Europe (works without internet): zoom
   and pan (wheel, pinch, drag), towns, rivers and lakes when zoomed in, roads and built-up
   areas from ~400 km across. The detail layers are only downloaded when first needed.
 - **MQTT** – explorer for the device's broker (topic tree, values, history, publish), modelled
   on [MQTT-Explorer](https://github.com/thomasnordquist/MQTT-Explorer).
+- **Payloads** – edit the uplink payload definitions (source, fields, types, scaling), preview
+  the encoding with current or pasted data, send one now, export the TTN uplink formatter.
 - **System** – chip, uptime, WiFi, memory, power (source, battery, USB input, PMU, power rails;
   boards with a power management chip), tasks, registered clients, set the clock. A battery
   badge in the header shows the charge on every tab.
@@ -76,11 +78,14 @@ clock is not set) and `uptimeMs` (ms since boot); unknown values are `null`. Err
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/status` | `{time, uptimeMs, lora, gps, power, system, tasks, registry}` |
-| GET | `/api/status/lora` \| `gps` \| `power` \| `system` \| `tasks` \| `registry` | one section (`gps`/`power` are `null` on boards without them) |
+| GET | `/api/status` | `{time, uptimeMs, lora, gps, power, system, payloads, tasks, registry}` |
+| GET | `/api/status/lora` \| `gps` \| `power` \| `payloads` \| `system` \| `tasks` \| `registry` | one section (`gps`/`power` are `null` on boards without them) |
 | GET | `/api/lora/uplinks` \| `downlinks` | last 10: `{items: [{fPort, bytes[], uptimeMs, time}]}` |
 | POST | `/api/lora/uplink` | `{fPort, hex}` – queue an uplink |
 | POST | `/api/lora/rejoin` | forget the session and join again |
+| GET / POST | `/api/payloads` | payload definitions `{payloads[], defaults, limits, sources}` / replace all `{payloads[]}` |
+| POST | `/api/payloads/defaults` | back to the built-in definitions |
+| POST | `/api/payloads/test` | `{payload, input?, send?}` – encode a (possibly unsaved) definition → `{input, values, bytes[], size}`; without `input` the source's current data is used |
 | GET / POST | `/api/config` | settings (secrets only as "set" flags) / partial update `{wifi, lora, mqtt, auth}` |
 | POST | `/api/time` | `{time}` – set the clock (UTC seconds) |
 | POST | `/api/reboot` | |
@@ -113,13 +118,13 @@ Broker on the device: TCP **1883**, WebSocket **8080**. Published by the device
 
 | Topic | Payload |
 |---|---|
-| `<prefix>/status/lora` \| `gps` \| `power` \| `system` \| `tasks` \| `registry` | same as the REST status documents, every status interval and when a client connects |
+| `<prefix>/status/lora` \| `gps` \| `power` \| `payloads` \| `system` \| `tasks` \| `registry` | same as the REST status documents, every status interval and when a client connects |
 | `<prefix>/lora/event` | `{uptimeMs, time, event, state}` |
 | `<prefix>/lora/uplink`, `<prefix>/lora/downlink` | `{fPort, bytes[], uptimeMs, time}` |
 | `cmnd/<tasmota-topic>/time` | UTC epoch, every 180 s to registered Tasmota nodes |
 
-Subscribed: `tasmota/discovery/+/config` (Tasmota registry) and `stat/+/STATUS8` (sensor data
-of `TRACER`, `CO2`, `COOLBOX` nodes → uplinks, see `include/typedef.h`).
+Subscribed: all topics (`#`). `tasmota/discovery/+/config` feeds the Tasmota registry; any
+other message (up to 2 KB) goes to the payload definitions with an MQTT source.
 
 ## Authentication
 
@@ -138,11 +143,46 @@ the password is stored unencrypted in the device's flash.
 - SX126x boards: RadioLib 7.x closes SF12 receive windows too early (RadioLib #1806, fixed only
   in 8.0) – compensated with a wider window (`LORAWAN_SCAN_GUARD`).
 
-### Payload structs and formatters
+## Uplink payloads
 
-Uplink payloads are the raw C structs from `include/typedef.h` (fPort per struct, e.g.
-GPS = 15). `cd payload-formatters && npm run build` generates the matching TTN uplink formatter
-(`dist/uplink-formatters.js`), which the web UI also uses to decode uplinks.
+What is sent is configured at runtime (web UI > Payloads, `/api/payloads`; stored in NVS, so a
+LittleFS upload keeps it). Each definition has an fPort, a source and a list of fields:
+
+```json
+{ "id": "tracer", "name": "EPEver Tracer", "fPort": 12, "enabled": true,
+  "source": { "type": "mqtt", "topic": "stat/TRACER/STATUS8", "root": "StatusSNS", "minInterval": 300 },
+  "fields": [
+    { "name": "batteryVoltage", "path": "TRACER.batteryVoltage", "type": "u16", "scale": 100 },
+    { "name": "time", "path": "$time", "type": "u32" } ] }
+```
+
+| Source | Sends |
+|---|---|
+| `mqtt` | when a message arrives on `topic` (`+`/`#` wildcards); paths inside `root` if present; the newest message wins, at most every `minInterval` s |
+| `gps` | every `interval` s while there is a fix outside the geofences |
+| `interval` | every `interval` s |
+
+Paths of `gps`/`interval` sources refer to the status document `{gps, power, system, lora}`
+(as in `GET /api/status`, e.g. `power.battery.voltageMv`). `$time` (UTC, 0 = clock not set),
+`$counter` and `$uptime` are filled in by the device.
+
+Fields are packed little endian without padding. Integer types `u8 i8 u16 i16 u32 i32` carry
+`round((value − offset) × scale)`, clamped to the type; the type's largest value means "no
+value" (missing, `null` or not a number) and decodes to `null`. `f32`/`f64` use NaN for that.
+Limits: 16 definitions, 32 fields, 222 bytes (EU868: ≤ 51 bytes fit every data rate, ≤ 115
+bytes need DR3+).
+
+Built-in defaults (`include/default-payloads.h`): GPS position (fPort 15, 18 bytes), power and
+battery (17, off), system and link (18, off), and the Tasmota nodes TRACER (12), METER (13, off),
+CO2 (14) and COOLBOX (16).
+
+Pending payloads are sent one per uplink interval (Settings > LoRaWAN), the longest waiting
+first; uplinks queued by hand (web UI, API) go first.
+
+The codec (`payload-formatters/src/codec.js`) decodes uplinks in the web UI and generates the
+TTN uplink formatter (web UI > Payloads > TTN formatter; paste it into the TTN console after
+every change). Tests: `cd payload-formatters && npm test`. The firmware encoder
+(`src/payloads.cpp`) follows the same rules; the preview in the web UI compares both.
 
 ## Architecture
 
@@ -151,19 +191,20 @@ GPS = 15). `cd payload-formatters && npm run build` generates the matching TTN u
 | RadioLib | join, uplink queue → `sendReceive`, downlinks → downlink queue, link check |
 | Handle Downlink | downlinks → MQTT, commands on fPort 100 (`0xC1` + epoch = set time) |
 | MQTT | PicoMQTT broker loop |
-| GPS | NMEA parsing, clock sync, position uplink every 180 s (outside geofences) |
-| Status | WiFi client registry, MQTT status, Tasmota time sync |
+| GPS | NMEA parsing, clock sync |
+| Status | WiFi client registry, MQTT status, Tasmota time sync, due gps/interval payloads |
 
-`uplinkQueue` / `downlinkQueue` carry `linkMessage *`; the consumer frees them.
+`uplinkQueue` (manual uplinks) / `downlinkQueue` carry `linkMessage *`; the consumer frees
+them. When `uplinkQueue` is empty the RadioLib task takes the next pending payload
+(`payloadsTakeUplink`).
 
 ## Open todos
 
-- [ ] Retry failed uplinks on temporary errors (they are dropped today); coalesce queued
-      messages (newest per fPort/source wins) and prioritise.
+- [ ] Retry failed uplinks on temporary errors (they are dropped today).
 - [ ] Poll registered Tasmota nodes with `STATUS 8` on a schedule instead of relying on
       rules/teleperiod on each node.
-- [ ] Scan for known sensors and anticipate payloads (today the struct is chosen by Tasmota
-      topic name).
+- [ ] Suggest payload definitions from messages seen on the broker (sensor detection).
+- [ ] Push the generated formatter to TTN from the web UI (needs an API key on the device).
 - [ ] Minimum distance before a GPS uplink (`DISTANCE MOVED`).
 - [ ] Confirm downlinks at application level (RadioLib already ACKs confirmed downlinks).
 - [ ] OTA updates: the 4 MB layout has no second app slot; with the small web UI two slots
@@ -173,8 +214,8 @@ GPS = 15). `cd payload-formatters && npm run build` generates the matching TTN u
 - [ ] Verify on air: link check / rejoin, GPS clock sync and position uplink (T-Beam 1W).
 - [ ] Add a LICENSE file (`web/LICENSE` belongs to the former TailAdmin template).
 
-Done from the earlier list: Tasmota and WiFi client registries, struct parser template,
-automatic payload formatter export, fPort mapping, GPS time sync, time push to nodes via MQTT,
+Done from the earlier list: Tasmota and WiFi client registries, configurable payloads (replace
+the C structs; newest message per payload wins), payload formatter export, fPort mapping, GPS time sync, time push to nodes via MQTT,
 downlinks and LoRaWAN events forwarded to MQTT, key management, status website (now the web
 UI, including GPS map).
 

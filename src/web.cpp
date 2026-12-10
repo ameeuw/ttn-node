@@ -43,9 +43,9 @@ static void get(const char *uri, size_t docSize, std::function<void(JsonObject)>
               });
 }
 
-static void postJson(const char *uri, ArJsonRequestHandlerFunction fn)
+static void postJson(const char *uri, ArJsonRequestHandlerFunction fn, size_t docSize = 2048)
 {
-    auto *handler = new AsyncCallbackJsonWebHandler(exact(uri), fn, 2048);
+    auto *handler = new AsyncCallbackJsonWebHandler(exact(uri), fn, docSize);
     handler->setMethod(HTTP_POST);
     server.addHandler(handler);
 }
@@ -73,13 +73,14 @@ void initWeb()
     server.addMiddleware(&authMiddleware); // everything: UI files and API
 
     // --- status ---
-    get("/api/status", 10240, fullStatusJson);
+    get("/api/status", 12288, fullStatusJson);
     get("/api/status/lora", 4096, [](JsonObject o) { addEnvelope(o); loraStatusJson(o.createNestedObject("lora")); });
     get("/api/status/system", 2048, [](JsonObject o) { addEnvelope(o); systemStatusJson(o.createNestedObject("system")); });
     get("/api/status/tasks", 1024, [](JsonObject o) { addEnvelope(o); tasksStatusJson(o.createNestedArray("tasks")); });
     get("/api/status/registry", 2048, [](JsonObject o) { addEnvelope(o); registryStatusJson(o.createNestedObject("registry")); });
     get("/api/status/gps", 1024, [](JsonObject o) { addEnvelope(o); gpsStatusJson(o); });
     get("/api/status/power", 2048, [](JsonObject o) { addEnvelope(o); powerStatusJson(o); });
+    get("/api/status/payloads", 4096, [](JsonObject o) { addEnvelope(o); payloadsStatusJson(o); });
 
     // --- LoRaWAN ---
     get("/api/lora/uplinks", 8192, [](JsonObject o) { addEnvelope(o); lastUplinks.toJson(o.createNestedArray("items"), linkMessageJson); });
@@ -115,6 +116,32 @@ void initWeb()
                      return sendError(request, 503, "uplink queue full");
                  sendOk(request);
              });
+
+    // --- payload definitions ---
+    get("/api/payloads", 24576, payloadsConfigJson);
+    postJson("/api/payloads", [](AsyncWebServerRequest *request, JsonVariant &json)
+             {
+                 String error;
+                 if (!payloadsSave(json["payloads"].as<JsonArrayConst>(), error))
+                     return sendError(request, 400, error);
+                 sendOk(request);
+             }, 24576);
+    server.on(exact("/api/payloads/defaults"), HTTP_POST, [](AsyncWebServerRequest *request)
+              {
+                  payloadsResetDefaults();
+                  sendOk(request);
+              });
+    postJson("/api/payloads/test", [](AsyncWebServerRequest *request, JsonVariant &json)
+             {
+                 String error;
+                 DynamicJsonDocument out(16384);
+                 JsonObject o = out.to<JsonObject>();
+                 o["ok"] = true;
+                 if (!payloadsTest(json["payload"].as<JsonObjectConst>(), json["input"].as<JsonVariantConst>(),
+                                   json["send"] | false, o, error))
+                     return sendError(request, 400, error);
+                 sendJson(request, out);
+             }, 16384);
 
     // --- configuration and device ---
     get("/api/config", 1024, configToJson);

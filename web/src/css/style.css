@@ -35,6 +35,18 @@
   .btn-warn {
     @apply bg-amber-600 hover:bg-amber-700;
   }
+  .btn-sm {
+    @apply rounded border border-slate-300 px-3 py-1 text-sm hover:bg-slate-200 disabled:opacity-50 dark:border-slate-600 dark:hover:bg-slate-700;
+  }
+  .btn-warn-sm {
+    @apply border-amber-500 text-amber-700 dark:text-amber-400;
+  }
+  .icon-btn {
+    @apply rounded px-1.5 text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700;
+  }
+  .cell {
+    @apply rounded border border-slate-300 bg-white px-1.5 py-1 text-sm text-slate-800 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200;
+  }
   .field {
     @apply flex flex-col gap-1 text-xs text-slate-500;
   }

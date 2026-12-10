@@ -1,10 +1,10 @@
 {
   "name": "payload-formatters",
-  "version": "1.0.0",
-  "description": "",
+  "version": "2.0.0",
+  "description": "Payload codec for ttn-node uplinks (web UI decoding and TTN uplink formatter)",
+  "main": "src/codec.js",
   "scripts": {
-    "test": "node src/*.spec.js",
-    "build": "node src/index.js"
+    "test": "node src/codec.spec.js"
   },
   "author": "Arne Meeuw",
   "license": "ISC"

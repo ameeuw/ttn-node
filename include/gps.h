@@ -4,9 +4,9 @@
 #include "include.h"
 
 // GPS (boards with HAS_GPS): a task reads the receiver continuously, keeps a status
-// snapshot (getGpsStatus / /api/status/gps), sets the clock from GPS time (UTC) and
-// queues a position uplink (fPort 15, gpsStruct) every GPS_UPLINK_INTERVAL_S while a
-// fix is available outside the geofences.
+// snapshot (getGpsStatus / /api/status/gps) and sets the clock from GPS time (UTC).
+// Position uplinks are payload definitions with source "gps" (payloads.h); they are
+// only sent with a fix outside the geofences.
 
 #ifndef GPS_RX // board files may override (ESP32-side UART pins)
 #define GPS_RX 34
@@ -15,7 +15,6 @@
 #ifndef GPS_BAUD
 #define GPS_BAUD 9600
 #endif
-#define GPS_UPLINK_INTERVAL_S 180
 #define GPS_FIX_MAX_AGE_MS 5000 // older location data counts as "no fix"
 
 // Locations excluded from position uplinks (e.g. home)
@@ -54,4 +53,6 @@ struct GpsStatus
 void initGps();
 GpsStatus getGpsStatus();
 TaskHandle_t gpsTaskHandle();
+// 1-based index of the geofence containing the position, 0 = none
+uint8_t gpsInGeofence(double lat, double lng);
 #endif

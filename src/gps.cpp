@@ -17,7 +17,7 @@ GpsStatus getGpsStatus()
     return copy;
 }
 
-static uint8_t inGeofence(double lat, double lng)
+uint8_t gpsInGeofence(double lat, double lng)
 {
     for (size_t i = 0; i < sizeof(geofence) / sizeof(Geofence); i++)
         if (TinyGPSPlus::distanceBetween(lat, lng, geofence[i].lat, geofence[i].lng) < geofence[i].radius)
@@ -46,21 +46,9 @@ static bool syncClock()
     return true;
 }
 
-static void queuePositionUplink(const GpsStatus &s)
-{
-    if (inGeofence(s.lat, s.lng))
-        return;
-    // 6 decimals (~0.1 m); String(double) would round to 2 (~1 km)
-    String payload = "{\"latitude\": " + String(s.lat, 6) +
-                     ", \"longitude\": " + String(s.lng, 6) +
-                     ", \"altitude\": " + String(s.altM, 1) +
-                     ", \"speed\": " + String(s.speedKmh, 1) + "}";
-    handlePayloadAndQueueUplink<gpsStruct>(payload.c_str());
-}
-
 static void gpsTask(void *)
 {
-    uint32_t lastUpdate = 0, lastChars = 0, lastCharsMs = 0, lastUplink = 0;
+    uint32_t lastUpdate = 0, lastChars = 0, lastCharsMs = 0;
     while (true)
     {
         while (serialGPS.available() > 0)
@@ -101,12 +89,6 @@ static void gpsTask(void *)
             taskENTER_CRITICAL(&gpsMux);
             snapshot = s;
             taskEXIT_CRITICAL(&gpsMux);
-
-            if (s.fix && (lastUplink == 0 || nowMs - lastUplink >= GPS_UPLINK_INTERVAL_S * 1000UL))
-            {
-                lastUplink = nowMs;
-                queuePositionUplink(s);
-            }
         }
         vTaskDelay(pdMS_TO_TICKS(50)); // 9600 baud = ~960 B/s; the UART buffer holds far more than 50 ms
     }

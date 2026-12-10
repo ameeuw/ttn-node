@@ -302,6 +302,7 @@ void fullStatusJson(JsonObject out)
     gpsStatusJson(out);
     powerStatusJson(out);
     systemStatusJson(out.createNestedObject("system"));
+    payloadsStatusJson(out);
     tasksStatusJson(out.createNestedArray("tasks"));
     registryStatusJson(out.createNestedObject("registry"));
 }

@@ -7,16 +7,13 @@
 // (Settings), clients must log in with the same user/password as the web UI.
 //
 // Published by the device (<prefix> = Settings > MQTT, default "ludwig"):
-//   <prefix>/status/lora|gps|system|tasks|registry   same documents as GET /api/status/...
+//   <prefix>/status/lora|gps|power|payloads|system|tasks|registry   same as GET /api/status/...
 //   <prefix>/lora/event                          {uptimeMs, time, event, state}
 //   <prefix>/lora/uplink, <prefix>/lora/downlink {fPort, bytes[], uptimeMs, time}
 //   cmnd/<tasmota-topic>/time                    UTC epoch to registered Tasmota nodes
-// Subscribed:
-//   stat/+/STATUS8                Tasmota sensor data -> uplinks
+// Subscribed: everything ("#", messages up to PAYLOAD_MAX_INPUT bytes)
 //   tasmota/discovery/+/config    Tasmota registry
-
-template <typename T>
-extern void handlePayloadAndQueueUplink(const char *payload);
+//   any other topic               payload definitions with an mqtt source (payloads.h)
 
 class NodeMqttServer : public PicoMQTT::Server
 {
@@ -48,7 +45,6 @@ extern std::map<String, tasmotaNode> tasmotaRegistry;
 extern SemaphoreHandle_t registryLock;
 
 void initMqtt();
-void handleMqttUplink(const char *topic, const char *payload);
 void updateNodeTime();
 
 #endif

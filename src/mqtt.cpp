@@ -48,14 +48,21 @@ void publishLinkMessage(const char *subtopic, const linkMessage *msg, time_t tim
 CircularBuffer lastUplinks;
 CircularBuffer lastDownlinks;
 
-void handleMqttUplink(const char *topic, const char *payload);
 void discoveryCallback(const char *topic, const char *payload);
+
+// PicoMQTT calls only the first matching subscription, so there is a single one for all
+// topics: Tasmota discovery goes to the registry, everything else to the payload sources.
+static void onMqttMessage(const char *topic, const char *payload)
+{
+    if (PicoMQTT::Subscriber::topic_matches("tasmota/discovery/+/config", topic))
+        discoveryCallback(topic, payload);
+    else
+        payloadsOnMqtt(topic, payload, strlen(payload));
+}
 
 void initMqtt()
 {
-    // Subscribe to a topic and attach a callback
-    mqtt.subscribe("stat/+/STATUS8", handleMqttUplink);
-    mqtt.subscribe("tasmota/discovery/+/config", discoveryCallback);
+    mqtt.subscribe("#", onMqttMessage, PAYLOAD_MAX_INPUT); // larger messages are dropped
     mqtt.begin();
 
     xTaskCreatePinnedToCore(
@@ -67,29 +74,6 @@ void initMqtt()
         &MqttTask,   /* Task handle. */
         1            /* Pinned CPU core. */
     );
-}
-
-void handleMqttUplink(const char *topic, const char *payload)
-{
-    String nodeName = mqtt.get_topic_element(topic, 1);
-    Serial.printf("topic: '%s'\npayload: %s\nnodeName: %s\n", topic, payload, nodeName);
-
-    if (nodeName == "TRACER")
-    {
-        handlePayloadAndQueueUplink<tracerStruct>(payload);
-    }
-    else if (nodeName == "CO2")
-    {
-        handlePayloadAndQueueUplink<co2Struct>(payload);
-    }
-    else if (nodeName == "COOLBOX")
-    {
-        handlePayloadAndQueueUplink<tracerStruct>(payload);
-    }
-    else
-    {
-        Serial.println("No parseable data in payload.");
-    }
 }
 
 void discoveryCallback(const char *topic, const char *payload)
@@ -146,6 +130,7 @@ void publishStatusMessage()
         {"status/lora", [](DynamicJsonDocument &d) { addEnvelope(d.to<JsonObject>()); loraStatusJson(d.createNestedObject("lora")); }},
         {"status/gps", [](DynamicJsonDocument &d) { JsonObject o = d.to<JsonObject>(); addEnvelope(o); gpsStatusJson(o); }},
         {"status/power", [](DynamicJsonDocument &d) { JsonObject o = d.to<JsonObject>(); addEnvelope(o); powerStatusJson(o); }},
+        {"status/payloads", [](DynamicJsonDocument &d) { JsonObject o = d.to<JsonObject>(); addEnvelope(o); payloadsStatusJson(o); }},
         {"status/system", [](DynamicJsonDocument &d) { addEnvelope(d.to<JsonObject>()); systemStatusJson(d.createNestedObject("system")); }},
         {"status/tasks", [](DynamicJsonDocument &d) { addEnvelope(d.to<JsonObject>()); tasksStatusJson(d.createNestedArray("tasks")); }},
         {"status/registry", [](DynamicJsonDocument &d) { addEnvelope(d.to<JsonObject>()); registryStatusJson(d.createNestedObject("registry")); }},
