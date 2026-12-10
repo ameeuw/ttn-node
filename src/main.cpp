@@ -187,16 +187,15 @@ void setup()
 #endif // BOARD_TBEAM
 
 #ifdef USE_RTC
+  // Only use the RTC as time source if it answers: a missing RTC would otherwise
+  // overwrite time from GPS/network every few seconds with garbage.
   if (!rtc.begin())
   {
-    Serial.println("Couldn't find RTC");
-    Serial.flush();
+    Serial.println("Couldn't find RTC (time comes from GPS/network instead)");
   }
   else
   {
-    Serial.println("RTC found");
-  }
-
+  Serial.println("RTC found");
   setSyncProvider(time_provider); // sets Time Library to RTC time
   setSyncInterval(5);
 
@@ -213,6 +212,7 @@ void setup()
   delay(1000);
   DateTime now = rtc.now();
   Serial.println(String("Time:\t") + now.timestamp(DateTime::TIMESTAMP_FULL));
+  }
 #endif
   initFS();
 
