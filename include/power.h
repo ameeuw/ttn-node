@@ -1,10 +1,11 @@
 #pragma once
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include "board-config.h"
 
 // Power supply and battery status.
 //
-// Boards with a power management chip (T-Beam: AXP192 or AXP2101, build flag AXP) report
+// Boards with a power management chip (T-Beam: AXP192 or AXP2101, HAS_AXP_PMU in board-config.h) report
 // the PMU, USB input, battery and power rails. The PMU sits on I2C, so it is read only by
 // powerUpdate() (status task, every POWER_UPDATE_S seconds) into a cached snapshot;
 // powerStatusJson() serves that snapshot to the web and MQTT tasks without touching I2C.
@@ -30,15 +31,13 @@ void powerUpdate();
 // Writes parent["power"]: the snapshot, or null on boards without power monitoring
 void powerStatusJson(JsonObject parent);
 
-#ifdef AXP
+#ifdef HAS_AXP_PMU
 #include <Arduino.h>
 #include <XPowersLib.h>
 
-// #include "config.hpp"
-
-#define AXP_SDA 21
-#define AXP_SCL 22
-#define AXP_IRQ 35
+#if !defined(AXP_SDA) || !defined(AXP_SCL) || !defined(AXP_IRQ)
+#error "HAS_AXP_PMU needs AXP_SDA, AXP_SCL and AXP_IRQ in board-config.h"
+#endif
 
 extern XPowersLibInterface *PMU;
 extern bool axpIrq;

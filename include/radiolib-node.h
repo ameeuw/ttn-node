@@ -18,15 +18,6 @@
 
 #include "include.h"
 
-// ---------------------------------------------------------------------------
-// Board interface (implemented in src/bsf_*.cpp)
-// ---------------------------------------------------------------------------
-// InitType::Hardware:       pins, power rails, SPI; sets `radio` and `node`.
-// InitType::PostInitSerial: anything that needs Serial/display.
-extern bool boardInit(InitType initType);
-// radio.begin() plus board specific radio setup (TCXO, RF switch, PA). Called once.
-extern int16_t boardRadioBegin();
-
 // RadioLib 8.0.0 workarounds (remove when fixed upstream):
 // - activateOTAA() saves the session before marking it active (fixed after 8.0.0 in
 //   RadioLib #1960), so a reboot before the first uplink finds no usable session (-1101).
@@ -59,12 +50,19 @@ public:
     }
 };
 
-extern PhysicalLayer *radio;
-extern Node *node;
+extern PhysicalLayer *radio; // set by boardInit(InitType::Hardware), see board.h
+extern Node *node;           // created by initRadioLib() for `radio` and LORAWAN_REGION
 
 #ifdef USE_SERIAL
 typedef std::remove_reference<decltype(Serial)>::type SerialPort_t; // HardwareSerial or USB CDC (ESP32-S3)
 extern SerialPort_t &serial;
+#endif
+
+#ifdef USE_LED
+#ifndef BOARD_LED_PIN
+#error "USE_LED: this board has no supported LED (BOARD_LED_PIN in board-config.h)"
+#endif
+extern EasyLed led;
 #endif
 
 #ifdef USE_DISPLAY

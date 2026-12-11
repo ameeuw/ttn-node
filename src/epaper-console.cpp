@@ -1,12 +1,9 @@
+#include "board-config.h"
 #ifdef USE_EPAPER
 #include "epaper-console.h"
 #include <heltec-eink-modules.h>
 
-// Panel class by board revision (see platformio.ini, env heltec-wireless-paper).
-#ifndef EPAPER_PANEL
-#define EPAPER_PANEL EInkDisplay_WirelessPaperV1_1
-#endif
-
+// Panel class by board revision (EPAPER_PANEL in src/boards/heltec-wireless-paper/board-config.h).
 // The constructor initialises the panel's own SPI bus (HSPI) and switches on Vext (GPIO45);
 // the radio keeps the default SPI bus.
 static EPAPER_PANEL panel;

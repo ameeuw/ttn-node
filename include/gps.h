@@ -1,6 +1,7 @@
 #pragma once
 #include <Arduino.h>
 #include <TinyGPS++.h>
+#include "board-config.h"
 #include "include.h"
 
 // GPS (boards with HAS_GPS): a task reads the receiver continuously, keeps a status
@@ -8,9 +9,8 @@
 // Position uplinks are payload definitions with source "gps" (payloads.h); they are
 // only sent with a fix outside the geofences.
 
-#ifndef GPS_RX // board files may override (ESP32-side UART pins)
-#define GPS_RX 34
-#define GPS_TX 12
+#if defined(HAS_GPS) && (!defined(GPS_RX) || !defined(GPS_TX))
+#error "HAS_GPS needs GPS_RX and GPS_TX (ESP32-side UART pins) in board-config.h"
 #endif
 #ifndef GPS_BAUD
 #define GPS_BAUD 9600

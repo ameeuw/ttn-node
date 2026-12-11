@@ -1,7 +1,7 @@
 #include "power.h"
 #include "status.h"
 
-#ifdef AXP
+#ifdef HAS_AXP_PMU
 
 XPowersLibInterface *PMU = NULL;
 bool axpIrq = 0;
@@ -655,4 +655,4 @@ void powerStatusJson(JsonObject parent)
 void powerUpdate() {}
 void powerStatusJson(JsonObject parent) { parent["power"] = nullptr; }
 
-#endif // AXP / BATTERY_ADC_PIN
+#endif // HAS_AXP_PMU / BATTERY_ADC_PIN

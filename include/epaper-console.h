@@ -21,6 +21,8 @@
 #ifndef EPAPER_CONSOLE_H_
 #define EPAPER_CONSOLE_H_
 
+#include "board-config.h"
+
 #ifdef USE_EPAPER
 
 #include <Arduino.h>
