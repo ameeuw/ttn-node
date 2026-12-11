@@ -4,7 +4,7 @@
 
 // RadioLib objects - set by boardInit(InitType::Hardware) in the board support file.
 PhysicalLayer *radio = nullptr;
-LoRaWANNode *node = nullptr;
+Node *node = nullptr;
 
 volatile bool joined = false;
 TaskHandle_t RadioLibTask = NULL;
@@ -15,7 +15,7 @@ QueueHandle_t downlinkQueue = xQueueCreate(10, sizeof(struct linkMessage *));
 static LoraStats stats = {};
 static portMUX_TYPE statsMux = portMUX_INITIALIZER_UNLOCKED;
 static Preferences store;
-static bool sessionRestorePending = false; // setBufferSession() accepted a saved session
+static bool sessionRestorePending = false; // loadBuffers() accepted a saved session
 
 static const char *PERSIST_NS = "ttn-node"; // own NVS namespace: keeps other firmwares' nonces intact
 static volatile bool rejoinRequested = false;
@@ -120,17 +120,31 @@ static void publishLoraEvent(const char *event, int16_t state)
 // ---------------------------------------------------------------------------
 // Persistence: DevNonce/JoinNonce counters and the session (frame counters, keys)
 // survive reboots, so the node neither reuses DevNonces (rejected by LoRaWAN 1.0.4/1.1
-// servers) nor rejoins on every boot.
+// servers) nor rejoins on every boot. RadioLib 8 calls these whenever a buffer changes
+// (join, uplink, MAC commands). RadioLib 7.x used another layout under the keys
+// "nonces"/"session"; those are removed at boot (the LNS needs a DevNonce reset once).
 // ---------------------------------------------------------------------------
-static void saveNonces()
+static const char *KEY_PERSIST = "persist8";
+static const char *KEY_SESSION = "session8";
+
+static void storeBuffer(const char *key, uint8_t *buf, size_t len)
 {
-    store.putBytes("nonces", node->getBufferNonces(), RADIOLIB_LORAWAN_NONCES_BUF_SIZE);
+    if (store.putBytes(key, buf, len) != len)
+        Serial.printf("[LoRaWAN] saving %s failed\n", key);
 }
 
-static void saveSession()
+static void restoreBuffer(const char *key, uint8_t *buf, size_t len)
 {
-    store.putBytes("session", node->getBufferSession(), RADIOLIB_LORAWAN_SESSION_BUF_SIZE);
+    // A missing or wrong-size entry stays all zeros: RadioLib rejects its signature.
+    memset(buf, 0, len);
+    if (store.isKey(key) && store.getBytesLength(key) == len)
+        store.getBytes(key, buf, len);
 }
+
+static void storePersistCb(uint8_t *buf, size_t len) { storeBuffer(KEY_PERSIST, buf, len); }
+static void restorePersistCb(uint8_t *buf, size_t len) { restoreBuffer(KEY_PERSIST, buf, len); }
+static void storeSessionCb(uint8_t *buf, size_t len) { storeBuffer(KEY_SESSION, buf, len); }
+static void restoreSessionCb(uint8_t *buf, size_t len) { restoreBuffer(KEY_SESSION, buf, len); }
 
 void clearLoraPersistence()
 {
@@ -183,25 +197,24 @@ static void interruptibleDelay(uint32_t ms)
 
 static void restorePersistence()
 {
-    const size_t bufSize = max((size_t)RADIOLIB_LORAWAN_SESSION_BUF_SIZE, (size_t)RADIOLIB_LORAWAN_NONCES_BUF_SIZE);
-    uint8_t buf[bufSize];
-    if (store.isKey("nonces") && store.getBytesLength("nonces") == RADIOLIB_LORAWAN_NONCES_BUF_SIZE)
+    // RadioLib 7.x buffers can't be read by 8.x.
+    if (store.isKey("nonces") || store.isKey("session"))
     {
-        store.getBytes("nonces", buf, RADIOLIB_LORAWAN_NONCES_BUF_SIZE);
-        int16_t state = node->setBufferNonces(buf);
-        Serial.printf("[LoRaWAN] restore nonces: %d\n", state);
-        if (state == RADIOLIB_ERR_NONE && store.isKey("session") && store.getBytesLength("session") == RADIOLIB_LORAWAN_SESSION_BUF_SIZE)
-        {
-            store.getBytes("session", buf, RADIOLIB_LORAWAN_SESSION_BUF_SIZE);
-            state = node->setBufferSession(buf);
-            sessionRestorePending = (state == RADIOLIB_ERR_NONE);
-            Serial.printf("[LoRaWAN] restore session: %d\n", state);
-        }
+        store.remove("nonces");
+        store.remove("session");
+        Serial.println(F("[LoRaWAN] removed RadioLib 7.x nonces/session: DevNonces restart at 0"));
+        publishLoraEvent("nonces_reset", 0);
     }
-    else
+    if (!store.isKey(KEY_PERSIST))
     {
         Serial.println(F("[LoRaWAN] no saved nonces, starting fresh"));
+        return;
     }
+    int16_t state = node->loadBuffers();
+    // NONE: nonces and session restored. SESSION_DISCARDED (or a session signature error):
+    // nonces restored, join needed. NONCES_DISCARDED: other keys, start fresh.
+    sessionRestorePending = (state == RADIOLIB_ERR_NONE) && store.isKey(KEY_SESSION);
+    Serial.printf("[LoRaWAN] restore nonces/session: %d%s\n", state, sessionRestorePending ? " (session restored)" : "");
 }
 
 // ---------------------------------------------------------------------------
@@ -218,7 +231,11 @@ static int16_t setupNode()
     // LoRaWAN 1.0.x ABP: only NwkSKey (as NwkSEncKey) and AppSKey.
     state = node->beginABP(devAddr, NULL, NULL, nwkSKey, appSKey);
 #endif
-    node->scanGuard = LORAWAN_SCAN_GUARD;
+    node->scanGuardA = LORAWAN_SCAN_GUARD_A;
+    node->setCallbackStorePersistence(storePersistCb);
+    node->setCallbackRestorePersistence(restorePersistCb);
+    node->setCallbackStoreSession(storeSessionCb);
+    node->setCallbackRestoreSession(restoreSessionCb);
     return state;
 }
 
@@ -249,12 +266,10 @@ static bool activate(uint32_t attempt)
     if (restoring)
         Serial.println(F("[LoRaWAN] activating saved session"));
     else
-        Serial.printf("[LoRaWAN] activation attempt %lu at DR%u (scanGuard %u ms)\n",
-                      (unsigned long)attempt + 1, dr, (unsigned)LORAWAN_SCAN_GUARD);
+        Serial.printf("[LoRaWAN] activation attempt %lu at DR%u\n", (unsigned long)attempt + 1, dr);
 
 #ifdef OTAA_ACTIVATION
-    state = node->activateOTAA();
-    saveNonces(); // DevNonce was consumed, whatever the outcome
+    state = node->activateOTAA(); // RadioLib saves the consumed DevNonce via the callbacks
 #else
     state = node->activateABP();
 #endif
@@ -267,8 +282,9 @@ static bool activate(uint32_t attempt)
     if (state == RADIOLIB_LORAWAN_NEW_SESSION || state == RADIOLIB_LORAWAN_SESSION_RESTORED)
     {
         joined = true;
+        if (state == RADIOLIB_LORAWAN_NEW_SESSION)
+            node->saveSessionAfterJoin(); // RadioLib 8.0.0 saved it as not yet active
         node->setADR(nodeConfig.adr);
-        saveSession();
         updateStats(state);
         bool restored = (state == RADIOLIB_LORAWAN_SESSION_RESTORED);
         printEvent(millis(), restored ? "Session restored" : "Joined");
@@ -329,8 +345,7 @@ static void sendUplink(linkMessage *msg)
         return;
     }
 
-    saveSession(); // persist frame counters
-    uint32_t ms = millis();
+    uint32_t ms = millis(); // frame counters were saved by RadioLib (session callback)
     time_t t = deviceTimeOrZero();
     taskENTER_CRITICAL(&statsMux);
     stats.lastUplinkMs = ms;
@@ -465,8 +480,8 @@ void radioLibTask(void *parameter)
             Serial.println(F("[LoRaWAN] rejoin requested"));
             publishLoraEvent("rejoin_requested", 0);
             node->clearSession(); // keeps the DevNonce counter
-            if (store.isKey("session"))
-                store.remove("session");
+            if (store.isKey(KEY_SESSION))
+                store.remove(KEY_SESSION);
             joined = false;
             taskENTER_CRITICAL(&statsMux);
             stats.linkFailures = 0;
@@ -494,6 +509,7 @@ void radioLibTask(void *parameter)
                 // in the Rx2 configuration, so it can't be asked).
                 uint32_t toaMs = joinAirtimeMs(lastJoinDr);
                 uint32_t waitMs = max((uint32_t)LORAWAN_JOIN_RETRY_MIN_SECONDS * 1000UL, toaMs * 100UL);
+                waitMs = max(waitMs, (uint32_t)node->timeUntilUplink()); // RadioLib 8: UPLINK_UNAVAILABLE until then
                 Serial.printf("[LoRaWAN] retrying join in %lu s\n", (unsigned long)(waitMs / 1000));
                 interruptibleDelay(waitMs);
                 continue;

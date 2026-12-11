@@ -49,7 +49,11 @@
 */
 #include <typedef.h>
 #include BSFILE // Include Board Support File
+#ifdef LORAWAN_KEYS_FILE // keyfiles/lorawan-keys-<env>.h, see extra_script.py
+#include LORAWAN_KEYS_FILE
+#else
 #include "../keyfiles/lorawan-keys.h"
+#endif
 
 /*
 **************************************************

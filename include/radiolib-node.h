@@ -27,8 +27,40 @@ extern bool boardInit(InitType initType);
 // radio.begin() plus board specific radio setup (TCXO, RF switch, PA). Called once.
 extern int16_t boardRadioBegin();
 
+// RadioLib 8.0.0 workarounds (remove when fixed upstream):
+// - activateOTAA() saves the session before marking it active (fixed after 8.0.0 in
+//   RadioLib #1960), so a reboot before the first uplink finds no usable session (-1101).
+//   saveSessionAfterJoin() stores it again once it is active.
+class Node : public LoRaWANNode
+{
+public:
+    using LoRaWANNode::LoRaWANNode;
+    void saveSessionAfterJoin() { saveSessionBuffer(); }
+};
+
+// - The LoRaWAN stack waits for RxDone/RxTimeout on the module's IRQ pin only (DIO0), but
+//   the SX127x signals RxTimeout on DIO1. An empty Rx1 window then stays open for the full
+//   maximum airtime, which at SF10-12 overlaps Rx2 (-1105 NO_RX_WINDOW). Wake on DIO1 too
+//   (needs DIO1 wired: the Module's gpio pin).
+template <class Radio>
+class SX127xDio1Irq : public Radio
+{
+public:
+    using Radio::Radio;
+    void setIrqAction(void (*func)(void), bool rising = true) override
+    {
+        Radio::setIrqAction(func, rising);
+        this->setDio1Action(func, rising ? this->getMod()->hal->GpioInterruptRising : this->getMod()->hal->GpioInterruptFalling);
+    }
+    void clearIrqAction() override
+    {
+        Radio::clearIrqAction();
+        this->clearDio1Action();
+    }
+};
+
 extern PhysicalLayer *radio;
-extern LoRaWANNode *node;
+extern Node *node;
 
 #ifdef USE_SERIAL
 typedef std::remove_reference<decltype(Serial)>::type SerialPort_t; // HardwareSerial or USB CDC (ESP32-S3)
@@ -53,10 +85,13 @@ extern Display_t &display;
 #define DO_WORK_INTERVAL_SECONDS 300
 #endif
 
-// Rx window padding (RadioLib scanGuard, ms). RadioLib default is 10.
-// SX126x boards need more on RadioLib 7.x for SF12 downlinks (see bsf_ttgo_t_beam_1w.h).
-#ifndef LORAWAN_SCAN_GUARD
-#define LORAWAN_SCAN_GUARD 10
+// Extra Class A Rx window padding (RadioLib scanGuardA, ms; half opens the window earlier,
+// and the window gets at least 10 ms + padding wide). RadioLib 8 alone keeps an SF7-SF9
+// window open for only ~6 symbols (~25 ms at SF9). Downlinks via the TTN community gateway
+// used for testing arrive a stable ~28 ms after the nominal Rx1/Rx2 time (measured on the
+// T-Beam 1W, 2026-12-09), which such a window misses.
+#ifndef LORAWAN_SCAN_GUARD_A
+#define LORAWAN_SCAN_GUARD_A 60
 #endif
 
 // Join data rates tried in order (EU868: DR5 = SF7 ... DR0 = SF12); the last one repeats.

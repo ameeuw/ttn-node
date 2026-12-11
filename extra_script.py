@@ -2,6 +2,9 @@
 #   pio run -e <env> -t buildfs    -> npm build + data/ refresh + littlefs.bin
 #   pio run -e <env> -t uploadfs   -> same, then flash it
 # Needs node/npm on PATH (any current LTS).
+#
+# Per-board LoRaWAN keys: keyfiles/lorawan-keys-<env>.h (gitignored) is used instead of
+# keyfiles/lorawan-keys.h when it exists, so boards on one desk don't share a TTN device.
 Import("env")
 
 import os
@@ -12,6 +15,13 @@ PROJECT = env.subst("$PROJECT_DIR")
 WEB = os.path.join(PROJECT, "web")
 BUILD = os.path.join(WEB, "build")
 DATA = os.path.join(PROJECT, "data")
+
+KEYS = os.path.join(PROJECT, "keyfiles", "lorawan-keys-%s.h" % env.subst("$PIOENV"))
+if os.path.isfile(KEYS):
+    print("keys: " + os.path.relpath(KEYS, PROJECT))
+    # Post-script: project sources are built with projenv (a copy made before this runs).
+    Import("projenv")
+    projenv.Append(CPPDEFINES=[("LORAWAN_KEYS_FILE", env.StringifyMacro(KEYS))])
 
 
 def run(cmd):

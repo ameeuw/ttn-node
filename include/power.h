@@ -12,7 +12,11 @@
 #define POWER_UPDATE_S 10
 #endif
 
-// Battery plausibility (Li-ion): above MAX the PMU measures its charger output, not a cell
+// Boards without a PMU can define BATTERY_ADC_PIN (battery voltage through a divider,
+// BATTERY_ADC_DIVIDER, BATTERY_CELLS cells in series, BATTERY_OCV_MV percent table) and
+// NTC_ADC_PIN (board temperature). Such a board can't tell whether USB is connected.
+
+// Battery plausibility (Li-ion, per cell): above MAX the PMU measures its charger output, not a cell
 // (cell disconnected or missing); below DEEP_DISCHARGE the cell is damaged and should not be
 // recharged. Reported as power.battery.warning.
 #ifndef BATTERY_MAX_PLAUSIBLE_MV

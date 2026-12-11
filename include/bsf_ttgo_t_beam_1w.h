@@ -87,13 +87,23 @@ enum class PrintTarget
 #define TBEAM1W_GPS_EN 16
 #define TBEAM1W_FAN 41
 
+// Power: no PMU and no charger. The 2S battery (7.4 V, NP-F970/NP-F550) is measured on
+// GPIO4 through a 300k/150k divider; a 10k NTC (B 3950, 10k series resistor to 3.3 V)
+// on GPIO14 measures the board temperature (LilyGO utilities.h, T_BEAM_1W).
+#define BATTERY_ADC_PIN 4
+#define BATTERY_ADC_DIVIDER 3.0f // (300k + 150k) / 150k
+#define BATTERY_CELLS 2
+// 2S Li-ion open-circuit voltage for 100 %, 90 %, ... 0 % (Meshtastic t-beam-1w OCV_ARRAY)
+#define BATTERY_OCV_MV {7950, 7850, 7750, 7580, 7440, 7310, 7150, 7005, 6860, 6685, 6000}
+#define NTC_ADC_PIN 14
+
 // GPS UART pins (ESP32 side), used by gps.cpp
 #define GPS_RX 5
 #define GPS_TX 6
 
 // TCXO reference voltage on DIO3 (V).
 #ifndef TBEAM1W_TCXO_VOLTAGE
-#define TBEAM1W_TCXO_VOLTAGE 1.6
+#define TBEAM1W_TCXO_VOLTAGE Voltage1V6 // RadioLibTCXOVoltage_t
 #endif
 
 // External PA gain in dB (Meshtastic TX_GAIN_LORA for the SX1262 module). Not measured
@@ -103,11 +113,5 @@ enum class PrintTarget
 #ifndef TX_PA_GAIN_DB
 #define TX_PA_GAIN_DB 10
 #endif
-
-// RadioLib 7.x SX126x Rx windows time out before an SF12 Join Accept header is detected
-// (RadioLib issue #1806; fixed only in 8.0.0). Measured on this board: the header is
-// detected ~690 ms after Rx1 opens, the default window (scanGuard 10) times out at ~658 ms.
-// 200 ms gives ~55 ms margin. Remove when moving to RadioLib 8.x.
-#define LORAWAN_SCAN_GUARD 200
 
 #endif // BSF_TTGO_T_BEAM_1W_H_

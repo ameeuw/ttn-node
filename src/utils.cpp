@@ -157,9 +157,8 @@ void printHeader(void)
 #else
     serial.println(F("ABP"));
 #endif
-    serial.print(F("Rx scanGuard:  "));
-    serial.print(LORAWAN_SCAN_GUARD);
-    serial.println(F(" ms\n"));
+    serial.print(F("RadioLib:      "));
+    serial.printf("%d.%d.%d\n\n", RADIOLIB_VERSION_MAJOR, RADIOLIB_VERSION_MINOR, RADIOLIB_VERSION_PATCH);
 #endif
 }
 

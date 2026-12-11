@@ -529,9 +529,130 @@ void powerStatusJson(JsonObject parent)
     p["updatedMs"] = s.uptimeMs;
 }
 
+#elif defined(BATTERY_ADC_PIN) // battery voltage through a divider, no PMU
+
+#include <math.h>
+
+#ifndef BATTERY_CELLS
+#define BATTERY_CELLS 1
+#endif
+
+struct PowerSnapshot
+{
+    bool valid = false;
+    uint32_t uptimeMs = 0;
+    uint16_t batteryMv = 0;
+    bool batteryConnected = false;
+    int batteryPercent = -1;
+    const char *batteryWarning = nullptr;
+    float boardTemperatureC = NAN;
+};
+
+static PowerSnapshot snapshot;
+static SemaphoreHandle_t powerLock = xSemaphoreCreateMutex();
+
+static uint32_t readMilliVolts(uint8_t pin)
+{
+    uint32_t sum = 0;
+    for (int i = 0; i < 16; i++)
+        sum += analogReadMilliVolts(pin);
+    return sum / 16;
+}
+
+static int batteryPercent(uint16_t mv)
+{
+#ifdef BATTERY_OCV_MV
+    static const uint16_t ocv[] = BATTERY_OCV_MV; // 100 % ... 0 % in 10 % steps
+    const int n = sizeof(ocv) / sizeof(ocv[0]);
+    if (mv >= ocv[0])
+        return 100;
+    for (int i = 1; i < n; i++)
+        if (mv >= ocv[i])
+        {
+            float step = 100.0f / (n - 1);
+            float frac = (float)(mv - ocv[i]) / (ocv[i - 1] - ocv[i]);
+            return (int)lroundf((n - 1 - i) * step + frac * step);
+        }
+    return 0;
+#else
+    return -1;
+#endif
+}
+
+void powerUpdate()
+{
+    PowerSnapshot s;
+    s.valid = true;
+    s.uptimeMs = millis();
+    s.batteryMv = (uint16_t)(readMilliVolts(BATTERY_ADC_PIN) * BATTERY_ADC_DIVIDER);
+    // Without a battery the divider input floats near 0 V.
+    s.batteryConnected = s.batteryMv >= BATTERY_CELLS * 2500;
+    if (s.batteryConnected)
+    {
+        if (s.batteryMv > BATTERY_CELLS * BATTERY_MAX_PLAUSIBLE_MV)
+            s.batteryWarning = "implausible-voltage";
+        else if (s.batteryMv < BATTERY_CELLS * BATTERY_DEEP_DISCHARGE_MV)
+            s.batteryWarning = "deeply-discharged";
+        s.batteryPercent = batteryPercent(s.batteryMv);
+    }
+#ifdef NTC_ADC_PIN
+    // 10k NTC (B 3950) to GND, 10k series resistor to 3.3 V
+    float v = readMilliVolts(NTC_ADC_PIN) / 1000.0f;
+    if (v > 0.05f && v < 3.25f)
+    {
+        float r = 10000.0f * v / (3.3f - v);
+        s.boardTemperatureC = 1.0f / (logf(r / 10000.0f) / 3950.0f + 1.0f / 298.15f) - 273.15f;
+    }
+#endif
+    xSemaphoreTake(powerLock, portMAX_DELAY);
+    snapshot = s;
+    xSemaphoreGive(powerLock);
+}
+
+void powerStatusJson(JsonObject parent)
+{
+    xSemaphoreTake(powerLock, portMAX_DELAY);
+    PowerSnapshot s = snapshot;
+    xSemaphoreGive(powerLock);
+    if (!s.valid)
+    {
+        parent["power"] = nullptr;
+        return;
+    }
+    // Same shape as with a PMU; what the board can't measure is null.
+    JsonObject p = parent.createNestedObject("power");
+    p["source"] = s.batteryConnected ? "battery" : "usb";
+    p["pmu"] = nullptr;
+    if (isnan(s.boardTemperatureC))
+        p["boardTemperatureC"] = nullptr;
+    else
+        p["boardTemperatureC"] = serialized(String(s.boardTemperatureC, 1));
+    JsonObject usb = p.createNestedObject("usb");
+    usb["present"] = nullptr;
+    usb["voltageMv"] = nullptr;
+    p["systemVoltageMv"] = nullptr;
+
+    JsonObject bat = p.createNestedObject("battery");
+    bat["present"] = s.batteryConnected;
+    bat["cells"] = BATTERY_CELLS;
+    bat["voltageMv"] = s.batteryConnected ? s.batteryMv : (uint16_t)0;
+    if (!s.batteryConnected)
+        bat["voltageMv"] = nullptr;
+    if (s.batteryConnected && s.batteryPercent >= 0 && !s.batteryWarning)
+        bat["percent"] = s.batteryPercent;
+    else
+        bat["percent"] = nullptr;
+    bat["charging"] = false; // no charger on such boards
+    bat["discharging"] = s.batteryConnected;
+    bat["chargeState"] = nullptr;
+    bat["warning"] = s.batteryWarning;
+    p.createNestedArray("rails");
+    p["updatedMs"] = s.uptimeMs;
+}
+
 #else // no power monitoring on this board
 
 void powerUpdate() {}
 void powerStatusJson(JsonObject parent) { parent["power"] = nullptr; }
 
-#endif // AXP
+#endif // AXP / BATTERY_ADC_PIN

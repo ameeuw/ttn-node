@@ -4,11 +4,11 @@
 // Pycom LoPy (SX1272) / LoPy4 (SX1276): NSS 17, RST not connected,
 // DIO0/1/2 are wired (via diodes) to the single GPIO23.
 #if defined(RADIO_SX1272)
-SX1272 radioModule = new Module(17, 23, RADIOLIB_NC, 23);
+SX127xDio1Irq<SX1272> radioModule = new Module(17, 23, RADIOLIB_NC, 23);
 #else
-SX1276 radioModule = new Module(17, 23, RADIOLIB_NC, 23);
+SX127xDio1Irq<SX1276> radioModule = new Module(17, 23, RADIOLIB_NC, 23);
 #endif
-LoRaWANNode lorawanNode(&radioModule, &EU868);
+Node lorawanNode(&radioModule, &EU868);
 
 #ifdef USE_SERIAL
 SerialPort_t &serial = Serial;
@@ -44,7 +44,9 @@ bool boardInit(InitType initType)
 
 int16_t boardRadioBegin()
 {
-    return radioModule.begin(868.1, 125.0, 9, 7, RADIOLIB_SX127X_SYNC_WORD, 10, 8, 0);
+    ConfigLoRa_t config; // LoRaWANNode reconfigures frequency, SF, sync word and power itself
+    config.frequency = RADIOLIB_UNIT_KILO(868100);
+    return radioModule.begin(config);
 }
 
 #endif // BOARD_LOPY || BOARD_DEV

@@ -69,11 +69,7 @@ enum class PrintTarget
 #define HELTEC_PAPER_LED 18
 
 #ifndef HELTEC_PAPER_TCXO_VOLTAGE
-#define HELTEC_PAPER_TCXO_VOLTAGE 1.8
+#define HELTEC_PAPER_TCXO_VOLTAGE Voltage1V8 // RadioLibTCXOVoltage_t
 #endif
-
-// SX126x: RadioLib 7.x closes SF12 Rx windows too early (RadioLib #1806, fixed in 8.0),
-// see bsf_ttgo_t_beam_1w.h. Remove when moving to RadioLib 8.x.
-#define LORAWAN_SCAN_GUARD 200
 
 #endif // BSF_HELTEC_WIRELESS_PAPER_H_
