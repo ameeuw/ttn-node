@@ -36,6 +36,10 @@ one library set; board envs only add the board and its feature flags.
    (gitignored) and fill in the OTAA values exactly as the TTN console shows them (msb).
    Optional: access point password, home WiFi (station mode), MQTT prefix, authentication.
    Everything in this file is only a default – it can be changed later in the web UI.
+   Several boards on one desk: give each board env its own TTN device in
+   `keyfiles/lorawan-keys-<env>.h` (e.g. `lorawan-keys-ttgo-lora32-v2.h`, also gitignored);
+   it is used instead of `lorawan-keys.h` when present. Keys saved in the web UI (NVS) still
+   take precedence over both.
 2. **Firmware:** `pio run -e <env> -t upload`
 3. **Web UI:** `pio run -e <env> -t uploadfs` – builds `web/` with npm (Node.js needed) into
    `data/` and flashes it to LittleFS.
@@ -45,6 +49,10 @@ one library set; board envs only add the board and its feature flags.
 TTN device settings: frequency plan `EU_863_870_TTN`, LoRaWAN 1.0.x or 1.1. The node stores its
 DevNonce counter and session in flash; after erasing the flash or changing keys, reset the used
 DevNonces of the device in the TTN console.
+
+**Upgrading from a RadioLib 7.x build:** RadioLib 8 stores nonces and session in a new
+format. The first boot removes the old ones (event `nonces_reset`) and starts again at DevNonce 0,
+so reset the used DevNonces of the device on TTN once (or enable "Resets join nonces").
 
 ## Web UI
 
@@ -135,13 +143,18 @@ the password is stored unencrypted in the device's flash.
 
 ## LoRaWAN
 
-- [RadioLib](https://github.com/jgromes/RadioLib) 7.8.1, one FreeRTOS task owns the radio.
+- [RadioLib](https://github.com/jgromes/RadioLib) 8.0.0, one FreeRTOS task owns the radio.
 - OTAA join with data-rate back-off (DR5 → DR3 → DR1 → DR0) and duty-cycle-aware retries;
   DevNonces and the session persist in NVS (namespace `ttn-node`).
 - Link check every N uplinks (setting) with automatic rejoin after M unanswered checks;
   network time (DeviceTimeReq) while the clock is not set.
-- SX126x boards: RadioLib 7.x closes SF12 receive windows too early (RadioLib #1806, fixed only
-  in 8.0) – compensated with a wider window (`LORAWAN_SCAN_GUARD`).
+- Rx windows get 60 ms extra padding (`LORAWAN_SCAN_GUARD_A`): downlinks via the TTN gateway
+  used for testing arrive ~28 ms after the nominal time, and RadioLib 8 keeps SF7–SF9 windows
+  open for only ~6 symbols.
+- Workarounds for RadioLib 8.0.0 (`include/radiolib-node.h`): SX127x boards also wake on DIO1
+  (RxTimeout), otherwise an empty Rx1 window at SF10–12 overlaps Rx2; the session is saved again
+  after a join (fixed upstream after 8.0.0, #1960), otherwise a reboot before the first uplink
+  forces a new join.
 
 ## Uplink payloads
 
@@ -209,12 +222,13 @@ them. When `uplinkQueue` is empty the RadioLib task takes the next pending paylo
 - [ ] Confirm downlinks at application level (RadioLib already ACKs confirmed downlinks).
 - [ ] OTA updates: the 4 MB layout has no second app slot; with the small web UI two slots
       would fit again.
-- [ ] RadioLib 8.x (proper SX126x receive-window fix; new API and persistence layout).
+- [ ] Drop the RadioLib 8.0.0 workarounds once fixed upstream (#1960 is merged after 8.0.0;
+      SX127x DIO1 RxTimeout is not reported yet).
 - [ ] Store the authentication password hashed; consider TLS.
 - [ ] Verify on air: link check / rejoin, GPS clock sync and position uplink (T-Beam 1W).
 - [ ] Add a LICENSE file (`web/LICENSE` belongs to the former TailAdmin template).
 
-Done from the earlier list: Tasmota and WiFi client registries, configurable payloads (replace
+Done from the earlier list: RadioLib 8, Tasmota and WiFi client registries, configurable payloads (replace
 the C structs; newest message per payload wins), payload formatter export, fPort mapping, GPS time sync, time push to nodes via MQTT,
 downlinks and LoRaWAN events forwarded to MQTT, key management, status website (now the web
 UI, including GPS map).

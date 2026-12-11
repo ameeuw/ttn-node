@@ -5,8 +5,8 @@
 // v2.1 (T3 v1.6, ESP32-PICO-D4): RST and DIO1 are wired on the PCB.
 // v2.0: RST is not connected (driving GPIO23 is harmless) and DIO1 must be hand-wired to
 // GPIO33 (see bsf_ttgo_lora32_v2.h).
-SX1276 radioModule = new Module(18, 26, 23, 33);
-LoRaWANNode lorawanNode(&radioModule, &EU868);
+SX127xDio1Irq<SX1276> radioModule = new Module(18, 26, 23, 33);
+Node lorawanNode(&radioModule, &EU868);
 
 #ifdef USE_SERIAL
 SerialPort_t &serial = Serial;
@@ -40,7 +40,9 @@ bool boardInit(InitType initType)
 
 int16_t boardRadioBegin()
 {
-    return radioModule.begin(868.1, 125.0, 9, 7, RADIOLIB_SX127X_SYNC_WORD, 10, 8, 0);
+    ConfigLoRa_t config; // LoRaWANNode reconfigures frequency, SF, sync word and power itself
+    config.frequency = RADIOLIB_UNIT_KILO(868100);
+    return radioModule.begin(config);
 }
 
 #endif // BOARD_TTGO

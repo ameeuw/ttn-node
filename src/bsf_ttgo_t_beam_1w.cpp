@@ -2,32 +2,25 @@
 #include "radiolib-node.h"
 
 // SX1262 behind the T-Beam 1W's external PA. LoRaWANNode sets the output power as an
-// EIRP target (max 16 dBm in EU868); subtract the PA gain so the antenna port gets that
-// target instead of target + ~10 dB, and restore the 800 us PA ramp that
-// SX1262::setOutputPower() resets to 200 us on every call.
+// EIRP target (max 16 dBm in EU868); RadioLib subtracts the PA gain (setOutputPowerOffset
+// in boardRadioBegin) so the antenna port gets that target instead of target + ~10 dB.
+// SX1262::setOutputPower() resets the PA ramp to 200 us on every call: restore 800 us.
 class SX1262ExternalPA : public SX1262
 {
 public:
-    SX1262ExternalPA(Module *mod, int8_t paGainDb) : SX1262(mod), paGain(paGainDb) {}
+    explicit SX1262ExternalPA(Module *mod) : SX1262(mod) {}
 
     int16_t setOutputPower(int8_t power) override
     {
-        int16_t drive = (int16_t)power - paGain;
-        if (drive < -9)
-            drive = -9; // SX1262 minimum
-        int16_t state = SX1262::setOutputPower((int8_t)drive);
+        int16_t state = SX1262::setOutputPower(power);
         if (state != RADIOLIB_ERR_NONE)
             return state;
         return setPaRampTime(RADIOLIB_SX126X_PA_RAMP_800U);
     }
-
-private:
-    int8_t paGain;
 };
 
-SX1262ExternalPA radioModule(new Module(TBEAM1W_RADIO_CS, TBEAM1W_RADIO_DIO1, TBEAM1W_RADIO_RST, TBEAM1W_RADIO_BUSY),
-                             TX_PA_GAIN_DB);
-LoRaWANNode lorawanNode(&radioModule, &EU868);
+SX1262ExternalPA radioModule(new Module(TBEAM1W_RADIO_CS, TBEAM1W_RADIO_DIO1, TBEAM1W_RADIO_RST, TBEAM1W_RADIO_BUSY));
+Node lorawanNode(&radioModule, &EU868);
 
 #ifdef USE_SERIAL
 SerialPort_t &serial = Serial;
@@ -99,11 +92,15 @@ int16_t boardRadioBegin()
     };
     radioModule.setRfSwitchTable(rfSwitchPins, rfSwitchTable);
 
-    // DIO2 is enabled as RF switch by SX126x::begin().
-    int16_t state = radioModule.begin(868.1, 125.0, 9, 7, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, 10, 8, TBEAM1W_TCXO_VOLTAGE, false);
+    // Set before begin(): begin() already applies an output power.
+    int16_t state = radioModule.setOutputPowerOffset(TX_PA_GAIN_DB);
     if (state != RADIOLIB_ERR_NONE)
         return state;
-    return radioModule.setPaRampTime(RADIOLIB_SX126X_PA_RAMP_800U);
+    // DIO2 is enabled as RF switch by SX126x::begin().
+    ConfigLoRa_t config; // LoRaWANNode reconfigures frequency, SF, sync word and power itself
+    config.frequency = RADIOLIB_UNIT_KILO(868100);
+    radioModule.tcxoVoltage = TBEAM1W_TCXO_VOLTAGE;
+    return radioModule.begin(config);
 }
 
 #endif // BOARD_TBEAM_1W

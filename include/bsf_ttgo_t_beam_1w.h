@@ -93,7 +93,7 @@ enum class PrintTarget
 
 // TCXO reference voltage on DIO3 (V).
 #ifndef TBEAM1W_TCXO_VOLTAGE
-#define TBEAM1W_TCXO_VOLTAGE 1.6
+#define TBEAM1W_TCXO_VOLTAGE Voltage1V6 // RadioLibTCXOVoltage_t
 #endif
 
 // External PA gain in dB (Meshtastic TX_GAIN_LORA for the SX1262 module). Not measured
@@ -103,11 +103,5 @@ enum class PrintTarget
 #ifndef TX_PA_GAIN_DB
 #define TX_PA_GAIN_DB 10
 #endif
-
-// RadioLib 7.x SX126x Rx windows time out before an SF12 Join Accept header is detected
-// (RadioLib issue #1806; fixed only in 8.0.0). Measured on this board: the header is
-// detected ~690 ms after Rx1 opens, the default window (scanGuard 10) times out at ~658 ms.
-// 200 ms gives ~55 ms margin. Remove when moving to RadioLib 8.x.
-#define LORAWAN_SCAN_GUARD 200
 
 #endif // BSF_TTGO_T_BEAM_1W_H_

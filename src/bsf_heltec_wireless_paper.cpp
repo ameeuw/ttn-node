@@ -2,7 +2,7 @@
 #include "radiolib-node.h"
 
 SX1262 radioModule = new Module(HELTEC_PAPER_LORA_NSS, HELTEC_PAPER_LORA_DIO1, HELTEC_PAPER_LORA_RST, HELTEC_PAPER_LORA_BUSY);
-LoRaWANNode lorawanNode(&radioModule, &EU868);
+Node lorawanNode(&radioModule, &EU868);
 
 #ifdef USE_SERIAL
 SerialPort_t &serial = Serial; // UART0 via CP2102
@@ -37,7 +37,10 @@ bool boardInit(InitType initType)
 int16_t boardRadioBegin()
 {
     // DIO2 is enabled as RF switch by SX126x::begin().
-    return radioModule.begin(868.1, 125.0, 9, 7, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, 10, 8, HELTEC_PAPER_TCXO_VOLTAGE, false);
+    ConfigLoRa_t config; // LoRaWANNode reconfigures frequency, SF, sync word and power itself
+    config.frequency = RADIOLIB_UNIT_KILO(868100);
+    radioModule.tcxoVoltage = HELTEC_PAPER_TCXO_VOLTAGE;
+    return radioModule.begin(config);
 }
 
 #endif // BOARD_HELTEC_PAPER

@@ -2,8 +2,8 @@
 #include "radiolib-node.h"
 
 // TTGO T-Beam (SX1276): NSS 18, DIO0 26, RST 23, DIO1 33
-SX1276 radioModule = new Module(18, 26, 23, 33);
-LoRaWANNode lorawanNode(&radioModule, &EU868);
+SX127xDio1Irq<SX1276> radioModule = new Module(18, 26, 23, 33);
+Node lorawanNode(&radioModule, &EU868);
 
 #ifdef USE_SERIAL
 SerialPort_t &serial = Serial;
@@ -40,8 +40,9 @@ bool boardInit(InitType initType)
 
 int16_t boardRadioBegin()
 {
-    // SX127x LoRa defaults; LoRaWANNode reconfigures frequency/SF/sync word itself.
-    return radioModule.begin(868.1, 125.0, 9, 7, RADIOLIB_SX127X_SYNC_WORD, 10, 8, 0);
+    ConfigLoRa_t config; // LoRaWANNode reconfigures frequency, SF, sync word and power itself
+    config.frequency = RADIOLIB_UNIT_KILO(868100);
+    return radioModule.begin(config);
 }
 
 #endif // BOARD_TBEAM
