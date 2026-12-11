@@ -482,8 +482,8 @@ window.app = () => ({
     if (!b.present) return { text: "USB", hint: "no battery", level: "ok" };
     const warn = b.warning ? BATTERY_WARNING[b.warning] || b.warning : null;
     const text = warn ? "bat ?" : b.percent !== null ? `bat ${b.percent}%` : `bat ${volts(b.voltageMv)}`;
-    const low = !!warn || (!p.usb.present && ((b.percent !== null && b.percent < 15) || b.voltageMv < 3400));
-    const hint = warn ? `${volts(b.voltageMv)}: ${warn}` : `${volts(b.voltageMv)}, ${b.charging ? "charging" : p.usb.present ? "USB powered" : "discharging"}`;
+    const low = !!warn || (!p.usb.present && ((b.percent !== null && b.percent < 15) || b.voltageMv < 3400 * (b.cells || 1)));
+    const hint = warn ? `${volts(b.voltageMv)}: ${warn}` : `${volts(b.voltageMv)}, ${b.charging ? "charging" : p.usb.present ? "USB powered" : p.usb.present === null ? "no charger" : "discharging"}`;
     return { text: b.charging ? `${text} \u2191` : text, hint, level: low ? "low" : "ok" };
   },
 
@@ -491,19 +491,24 @@ window.app = () => ({
     const p = this.power;
     if (!p) return [];
     const b = p.battery;
-    const charge = b.chargeState ? CHARGE_STATE[b.chargeState] || b.chargeState : b.charging ? "charging" : "not charging";
+    const charge = b.chargeState ? CHARGE_STATE[b.chargeState] || b.chargeState : b.charging ? "charging" : p.pmu ? "not charging" : "no charger";
+    const cells = b.cells > 1 ? `${b.cells}S, ` : "";
     return [
-      { label: "Power source", value: p.source === "usb" ? "USB" : p.source === "battery" ? "Battery" : "unknown", hint: `system ${volts(p.systemVoltageMv)}` },
+      { label: "Power source", value: p.source === "usb" ? "USB" : p.source === "battery" ? "Battery" : "unknown", hint: p.systemVoltageMv !== null ? `system ${volts(p.systemVoltageMv)}` : "" },
       b.present
         ? {
             label: "Battery",
             value: b.warning ? "check" : b.percent !== null ? `${b.percent} %` : volts(b.voltageMv),
-            hint: b.warning ? `${volts(b.voltageMv)}: ${BATTERY_WARNING[b.warning] || b.warning}` : `${volts(b.voltageMv)}, ${charge}`,
+            hint: b.warning ? `${cells}${volts(b.voltageMv)}: ${BATTERY_WARNING[b.warning] || b.warning}` : `${cells}${volts(b.voltageMv)}, ${charge}`,
             pct: b.percent ?? undefined,
           }
         : { label: "Battery", value: "none", hint: "not connected" },
-      { label: "USB input", value: p.usb.present ? volts(p.usb.voltageMv) : "not connected", hint: p.usb.present ? "VBUS" : "" },
-      { label: "Power management", value: p.pmu.model, hint: p.pmu.temperatureC !== null ? `chip temperature ${p.pmu.temperatureC} °C` : "" },
+      p.usb.present === null
+        ? { label: "USB input", value: "not measured", hint: "no PMU on this board" }
+        : { label: "USB input", value: p.usb.present ? volts(p.usb.voltageMv) : "not connected", hint: p.usb.present ? "VBUS" : "" },
+      p.pmu
+        ? { label: "Power management", value: p.pmu.model, hint: p.pmu.temperatureC !== null ? `chip temperature ${p.pmu.temperatureC} °C` : "" }
+        : { label: "Board temperature", value: p.boardTemperatureC != null ? `${p.boardTemperatureC} °C` : "–", hint: "NTC sensor (no PMU on this board)" },
     ];
   },
 

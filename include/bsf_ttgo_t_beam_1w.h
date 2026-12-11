@@ -87,6 +87,16 @@ enum class PrintTarget
 #define TBEAM1W_GPS_EN 16
 #define TBEAM1W_FAN 41
 
+// Power: no PMU and no charger. The 2S battery (7.4 V, NP-F970/NP-F550) is measured on
+// GPIO4 through a 300k/150k divider; a 10k NTC (B 3950, 10k series resistor to 3.3 V)
+// on GPIO14 measures the board temperature (LilyGO utilities.h, T_BEAM_1W).
+#define BATTERY_ADC_PIN 4
+#define BATTERY_ADC_DIVIDER 3.0f // (300k + 150k) / 150k
+#define BATTERY_CELLS 2
+// 2S Li-ion open-circuit voltage for 100 %, 90 %, ... 0 % (Meshtastic t-beam-1w OCV_ARRAY)
+#define BATTERY_OCV_MV {7950, 7850, 7750, 7580, 7440, 7310, 7150, 7005, 6860, 6685, 6000}
+#define NTC_ADC_PIN 14
+
 // GPS UART pins (ESP32 side), used by gps.cpp
 #define GPS_RX 5
 #define GPS_TX 6

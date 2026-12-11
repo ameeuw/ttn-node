@@ -67,12 +67,15 @@ bool boardInit(InitType initType)
 
     case InitType::PostInitSerial:
     {
-#ifdef USE_DISPLAY
-        // U8x8 does not report a missing display; probe the SH1106 so the log says so.
-        Wire.beginTransmission(0x3C);
-        uint8_t err = Wire.endTransmission();
-        Serial.printf("Display: SH1106 at 0x3C %s (I2C %u)\n", err == 0 ? "found" : "NOT found", err);
-#endif
+        // I2C bus scan (LilyGO documents only the SH1106 at 0x3C; no PMU on this board).
+        Serial.print(F("I2C devices:"));
+        for (uint8_t addr = 0x08; addr < 0x78; addr++)
+        {
+            Wire.beginTransmission(addr);
+            if (Wire.endTransmission() == 0)
+                Serial.printf(" 0x%02X", addr);
+        }
+        Serial.println();
         break;
     }
     }
