@@ -1,4 +1,3 @@
-#ifdef BOARD_TBEAM_1W
 #include "radiolib-node.h"
 
 // SX1262 behind the T-Beam 1W's external PA. LoRaWANNode sets the output power as an
@@ -19,20 +18,11 @@ public:
     }
 };
 
-SX1262ExternalPA radioModule(new Module(TBEAM1W_RADIO_CS, TBEAM1W_RADIO_DIO1, TBEAM1W_RADIO_RST, TBEAM1W_RADIO_BUSY));
-Node lorawanNode(&radioModule, &EU868);
-
-#ifdef USE_SERIAL
-SerialPort_t &serial = Serial;
-#endif
-
-#ifdef USE_LED
-#error "Invalid option: USE_LED is not supported on this board."
-#endif
+SX1262ExternalPA radioModule(new Module(BOARD_LORA_NSS, BOARD_LORA_DIO1, BOARD_LORA_RST, BOARD_LORA_BUSY));
 
 #ifdef USE_DISPLAY
 // SH1106 OLED on I2C SDA 8 / SCL 9.
-U8X8_SH1106_128X64_NONAME_HW_I2C displayImpl(/*rst*/ U8X8_PIN_NONE, /*scl*/ TBEAM1W_I2C_SCL, /*sda*/ TBEAM1W_I2C_SDA);
+U8X8_SH1106_128X64_NONAME_HW_I2C displayImpl(/*rst*/ U8X8_PIN_NONE, /*scl*/ BOARD_I2C_SCL, /*sda*/ BOARD_I2C_SDA);
 Display_t &display = displayImpl;
 #endif
 
@@ -42,27 +32,26 @@ bool boardInit(InitType initType)
     {
     case InitType::Hardware:
         // Power the radio, PA and LNA before anything talks to the SX1262.
-        pinMode(TBEAM1W_RADIO_LDO_EN, OUTPUT);
-        digitalWrite(TBEAM1W_RADIO_LDO_EN, HIGH);
-        pinMode(TBEAM1W_RADIO_CTRL, OUTPUT);
-        digitalWrite(TBEAM1W_RADIO_CTRL, LOW); // LNA off until RadioLib enters RX
+        pinMode(BOARD_LORA_LDO_EN, OUTPUT);
+        digitalWrite(BOARD_LORA_LDO_EN, HIGH);
+        pinMode(BOARD_LORA_CTRL, OUTPUT);
+        digitalWrite(BOARD_LORA_CTRL, LOW); // LNA off until RadioLib enters RX
 
         // The SD card shares the SPI bus: keep it deselected.
-        pinMode(TBEAM1W_SD_CS, OUTPUT);
-        digitalWrite(TBEAM1W_SD_CS, HIGH);
+        pinMode(BOARD_SD_CS, OUTPUT);
+        digitalWrite(BOARD_SD_CS, HIGH);
 
         // GPS on, fan off (the PA runs far below 1 W at LoRaWAN power levels).
-        pinMode(TBEAM1W_GPS_EN, OUTPUT);
-        digitalWrite(TBEAM1W_GPS_EN, HIGH);
-        pinMode(TBEAM1W_FAN, OUTPUT);
-        digitalWrite(TBEAM1W_FAN, LOW);
+        pinMode(BOARD_GPS_EN, OUTPUT);
+        digitalWrite(BOARD_GPS_EN, HIGH);
+        pinMode(BOARD_FAN, OUTPUT);
+        digitalWrite(BOARD_FAN, LOW);
 
-        Wire.begin(TBEAM1W_I2C_SDA, TBEAM1W_I2C_SCL);
-        SPI.begin(TBEAM1W_SPI_SCK, TBEAM1W_SPI_MISO, TBEAM1W_SPI_MOSI);
+        Wire.begin(BOARD_I2C_SDA, BOARD_I2C_SCL);
+        SPI.begin(BOARD_SPI_SCK, BOARD_SPI_MISO, BOARD_SPI_MOSI);
         delay(10); // let the radio LDO settle
 
         radio = &radioModule;
-        node = &lorawanNode;
         break;
 
     case InitType::PostInitSerial:
@@ -86,7 +75,7 @@ int16_t boardRadioBegin()
 {
     // LNA control: HIGH only while receiving.
     static const uint32_t rfSwitchPins[Module::RFSWITCH_MAX_PINS] = {
-        TBEAM1W_RADIO_CTRL, RADIOLIB_NC, RADIOLIB_NC, RADIOLIB_NC, RADIOLIB_NC};
+        BOARD_LORA_CTRL, RADIOLIB_NC, RADIOLIB_NC, RADIOLIB_NC, RADIOLIB_NC};
     static const Module::RfSwitchMode_t rfSwitchTable[] = {
         {Module::MODE_IDLE, {LOW}},
         {Module::MODE_RX, {HIGH}},
@@ -100,10 +89,7 @@ int16_t boardRadioBegin()
     if (state != RADIOLIB_ERR_NONE)
         return state;
     // DIO2 is enabled as RF switch by SX126x::begin().
-    ConfigLoRa_t config; // LoRaWANNode reconfigures frequency, SF, sync word and power itself
-    config.frequency = RADIOLIB_UNIT_KILO(868100);
-    radioModule.tcxoVoltage = TBEAM1W_TCXO_VOLTAGE;
+    ConfigLoRa_t config = boardLoRaConfig();
+    radioModule.tcxoVoltage = RADIO_TCXO_VOLTAGE;
     return radioModule.begin(config);
 }
-
-#endif // BOARD_TBEAM_1W

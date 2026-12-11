@@ -228,7 +228,7 @@ void tasksStatusJson(JsonArray out)
     for (TaskHandle_t task : {StatusTask, MqttTask, RadioLibTask, HandleDownlinkMsgTask, gpsTask})
     {
         if (task == NULL)
-            continue; // e.g. LoRaWAN disabled (BOARD_DEV or radio init failed)
+            continue; // e.g. LoRaWAN disabled (board without radio, or radio init failed)
         JsonObject t = out.createNestedObject();
         t["name"] = (char *)pcTaskGetName(task); // copied
         t["stackFree"] = uxTaskGetStackHighWaterMark(task);

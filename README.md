@@ -19,11 +19,12 @@ Tasmota nodes ──MQTT──▶ ttn-node ──LoRaWAN──▶ TTN
 | `tbeam-1w` | LilyGO T-Beam 1W (ESP32-S3) | SX1262 + 1 W PA + LNA | GPS (L76K), SH1106, 16 MB flash, 8 MB PSRAM |
 | `heltec-wireless-paper` | Heltec Wireless Paper (ESP32-S3) | SX1262 | 2.13" e-paper (panel per board revision: `EPAPER_PANEL`), 8 MB flash |
 | `ttgo-lora32-v2` | TTGO LoRa32 v2.0 | SX1276 | SSD1306, DS1307 RTC (DIO1 must be wired to GPIO33) |
-| `lopy` | Pycom LoPy (LoPy4: `RADIO_SX1276`) | SX1272 | – |
+| `lopy` | Pycom LoPy (LoPy4: add `-D RADIO_SX1276`) | SX1272 | – |
 | `lolin_d32` | WEMOS LOLIN D32 | – | web/MQTT development only, LoRaWAN disabled |
 
 All boards share one platform (pioarduino 55.03.39 = Arduino-ESP32 3.3.9 / ESP-IDF 5.5) and
-one library set; board envs only add the board and its feature flags.
+one library set. Everything board-specific lives in `src/boards/<env>/`, see
+[Adding a board](#adding-a-board).
 
 > **T-Beam 1W:** never transmit without an antenna – it can destroy the power amplifier.
 > The firmware drives the SX1262 10 dB below the LoRaWAN EIRP target so that the PA output
@@ -49,6 +50,34 @@ one library set; board envs only add the board and its feature flags.
 TTN device settings: frequency plan `EU_863_870_TTN`, LoRaWAN 1.0.x or 1.1. The node stores its
 DevNonce counter and session in flash; after erasing the flash or changing keys, reset the used
 DevNonces of the device in the TTN console.
+
+### Adding a board
+
+A board is one folder in `src/boards/` with two files; `include/board.h` describes the interface.
+
+- `board-config.h` – macros only: `DEVICEID_DEFAULT`, pins (`BOARD_LORA_NSS`, …) and what
+  the board has (`HAS_GPS` + `GPS_RX`/`GPS_TX`, `HAS_AXP_PMU`, `BATTERY_ADC_PIN`,
+  `BOARD_LED_PIN`, `USE_EPAPER`, `NO_RADIO`).
+- `board.cpp` – the RadioLib module, the display, `boardInit()` (power rails, buses, sets
+  `radio`) and `boardRadioBegin()` (TCXO, RF switch, external PA). Start from the closest
+  existing board: `ttgo-lora32-v2` for an SX127x, `heltec-wireless-paper` for an SX126x.
+
+Then add an env to `platformio.ini`:
+
+```ini
+[env:my-board]
+board = <platformio board>
+build_flags =
+	${env.build_flags}
+	-I src/boards/my-board
+	-D USE_DISPLAY
+build_src_filter = ${env.build_src_filter} +<boards/my-board/>
+```
+
+The region is not a board property: `LORAWAN_REGION` (RadioLib band, default `EU868`) and
+`LORAWAN_SUBBAND`. Only EU868 is tested; another region also needs matching
+`LORAWAN_JOIN_DRS` and `RADIO_INIT_FREQUENCY_KHZ`, and the web UI's data-rate labels and
+payload size limits assume EU868.
 
 ## Web UI
 

@@ -2,9 +2,16 @@
 #include "config.h"
 #include <Preferences.h>
 
-// RadioLib objects - set by boardInit(InitType::Hardware) in the board support file.
+// radio: set by boardInit(InitType::Hardware) (src/boards/<name>/board.cpp).
 PhysicalLayer *radio = nullptr;
 Node *node = nullptr;
+
+#ifdef USE_SERIAL
+SerialPort_t &serial = Serial;
+#endif
+#ifdef USE_LED
+EasyLed led(BOARD_LED_PIN, BOARD_LED_ACTIVE_LEVEL);
+#endif
 
 volatile bool joined = false;
 TaskHandle_t RadioLibTask = NULL;
@@ -542,8 +549,13 @@ void initRadioLib()
     printHeader();
 #endif
 
+    if (hardwareInitSucceeded && radio == nullptr)
+    {
+        Serial.println(F("No radio on this board: LoRaWAN disabled."));
+        return;
+    }
     int16_t state = hardwareInitSucceeded ? boardRadioBegin() : RADIOLIB_ERR_UNKNOWN;
-    if (!hardwareInitSucceeded || state != RADIOLIB_ERR_NONE || node == nullptr)
+    if (!hardwareInitSucceeded || state != RADIOLIB_ERR_NONE)
     {
         Serial.printf("Error: radio init failed (%d). LoRaWAN disabled.\n", state);
 #ifdef USE_DISPLAY
@@ -553,6 +565,7 @@ void initRadioLib()
         return; // keep WiFi/MQTT/web running without LoRaWAN
     }
     Serial.println(F("Radio initialised"));
+    node = new Node(radio, &LORAWAN_REGION, LORAWAN_SUBBAND);
 
     store.begin(PERSIST_NS, false);
 

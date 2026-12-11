@@ -180,13 +180,13 @@ void setup()
   loadConfig();
   payloadsInit();
 
-#ifdef BOARD_TBEAM
+#ifdef HAS_AXP_PMU
   startup_axp();
   axp_print();
   delay(3000);
   setup_axp();
   powerUpdate();
-#endif // BOARD_TBEAM
+#endif // HAS_AXP_PMU
 
 #ifdef USE_RTC
   // Only use the RTC as time source if it answers: a missing RTC would otherwise
@@ -218,9 +218,7 @@ void setup()
 #endif
   initFS();
 
-#ifndef BOARD_DEV
   initRadioLib(); // board init (display, serial header) before WiFi so the IP can be shown
-#endif
 #ifdef HAS_GPS
   initGps();
 #endif

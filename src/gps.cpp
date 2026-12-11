@@ -96,8 +96,8 @@ static void gpsTask(void *)
 
 void initGps()
 {
-#ifdef AXP
-    axp_gps(1); // T-Beam: GPS supply from the PMU (3.0 V)
+#ifdef HAS_AXP_PMU
+    axp_gps(1); // GPS supply from the PMU (3.0 V)
 #endif
     gpio_hold_dis((gpio_num_t)GPS_TX); // older firmware held this pin to power the module down
     serialGPS.setRxBufferSize(1024);

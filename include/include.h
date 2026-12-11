@@ -48,7 +48,7 @@
 **************************************************
 */
 #include <typedef.h>
-#include BSFILE // Include Board Support File
+#include "board.h" // board interface + src/boards/<name>/board-config.h
 #ifdef LORAWAN_KEYS_FILE // keyfiles/lorawan-keys-<env>.h, see extra_script.py
 #include LORAWAN_KEYS_FILE
 #else
