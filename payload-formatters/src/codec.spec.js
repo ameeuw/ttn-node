@@ -97,6 +97,32 @@ test("generated TTN formatter decodes like decode()", () => {
   assert.doesNotMatch(src, /=>|\blet\b|\bconst\b|`/);
 });
 
+test("device limit (single-channel network)", () => {
+  const p = { ...byId("gps"), fields: Array.from({ length: 15 }, (_, i) => ({ name: "f" + i, path: "x", type: "f64" })) };
+  assert.equal(codec.validate([p]), null); // 120 bytes <= 222
+  assert.match(codec.validate([p], 115), /120 bytes, max 115/);
+});
+
+test("Tasmota (Berry) decoder lists every payload with its layout", () => {
+  const src = codec.buildTasmotaDecoder(DEFAULTS);
+  assert.match(src, /^class LwDecoTtnNode$/m);
+  assert.match(src, /^LwDeco = LwDecoTtnNode$/m);
+  assert.match(src, /static def decodeUplink\(Name, Node, RSSI, FPort, Bytes\)/);
+  assert.match(src, /static def add_web_sensor\(\)/);
+  for (const p of DEFAULTS) {
+    const line = src.split("\n").find((l) => l.startsWith(`    [${JSON.stringify(p.id)}, ${p.fPort}, `));
+    assert.ok(line, p.id);
+    assert.ok(line.includes(`, ${codec.payloadSize(p)}, [`), `${p.id} size`);
+    for (const f of p.fields) assert.ok(src.includes(`[${JSON.stringify(f.name)}, ${JSON.stringify(f.type)}, `), `${p.id}.${f.name}`);
+  }
+  // scale and offset are reals (Berry: int / int truncates)
+  const one = codec.buildTasmotaDecoder([{ id: "t", fPort: 9, fields: [{ name: "a", path: "x", type: "i32", scale: 10000000 }, { name: "b", path: "y", type: "u8", offset: -40 }] }]);
+  assert.ok(one.includes('["a", "i32", 10000000.0, 0.0]'));
+  assert.ok(one.includes('["b", "u8", 1.0, -40.0]'));
+  // no JavaScript leftovers
+  assert.doesNotMatch(src, /=>|\bfunction\b|;\s*$/m);
+});
+
 if (failures) {
   console.log(`\n${failures} failed`);
   process.exit(1);

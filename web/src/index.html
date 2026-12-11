@@ -304,7 +304,7 @@
                     <td><span class="font-mono" x-text="d.id"></span> <span class="hint" x-text="d.name"></span></td>
                     <td x-text="d.fPort"></td>
                     <td class="min-w-[9rem]" x-text="sourceText(d)"></td>
-                    <td :class="size(d) > 51 ? 'text-amber-600 dark:text-amber-400' : ''" :title="drText(d)" x-text="size(d) + ' B'"></td>
+                    <td :class="sizeWarn(d) ? 'text-amber-600 dark:text-amber-400' : ''" :title="drText(d)" x-text="size(d) + ' B'"></td>
                     <td class="text-xs" x-text="stateText(d)"></td>
                   </tr>
                 </template>
@@ -394,7 +394,7 @@
               </datalist>
               <div class="flex flex-wrap items-center gap-3">
                 <button class="btn-sm" @click="addField()">+ Field</button>
-                <span class="text-xs" :class="size(current) > 51 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500'"
+                <span class="text-xs" :class="sizeWarn(current) ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500'"
                       x-text="size(current) + ' bytes, ' + drText(current)"></span>
               </div>
               <p class="hint">
@@ -453,6 +453,19 @@
             <button class="btn-sm" @click="copyFormatter()">Copy</button>
             <button class="btn-sm" @click="downloadFormatter()">Download</button>
             <button class="btn-sm btn-warn-sm ml-auto" @click="resetDefaults()">Reset to defaults</button>
+          </div>
+        </div>
+
+        <div class="card space-y-3">
+          <h2>Tasmota LoRaWAN bridge decoder</h2>
+          <p class="hint">
+            Berry decoder for a Tasmota LoRaWAN bridge: it publishes the saved payloads with their field names
+            (<span class="font-mono">LwDecoded</span>). Upload it as <span class="font-mono">ttn-node.be</span> next to
+            <span class="font-mono">LwDecode.be</span>, then <span class="font-mono">LoRaWanDecoder&lt;n&gt; ttn-node.be</span>
+            and <span class="font-mono">BrRestart</span>. Update it after every change of the definitions.
+          </p>
+          <div class="flex flex-wrap gap-2">
+            <button class="btn-sm" @click="downloadTasmotaDecoder()">Download</button>
           </div>
         </div>
       </section>
@@ -593,6 +606,12 @@
               <label class="field flex-1">Uplink interval (s)<input type="number" min="30" max="86400" x-model.number="form.lora.uplinkInterval" /></label>
               <label class="mt-5 flex items-center gap-2"><input type="checkbox" x-model="form.lora.adr" /> ADR</label>
             </div>
+            <label class="flex items-center gap-2"><input type="checkbox" x-model="form.lora.singleChannel" /> Single-channel network</label>
+            <p class="hint" x-show="form.lora.singleChannel">
+              For a single-channel network server such as the Tasmota LoRaWAN bridge: joins and uplinks use 868.1 MHz
+              at DR3 (SF9) only, so payloads are limited to 115 bytes. Use LoRaWAN 1.0.x. Takes effect after a reboot
+              with a new join.
+            </p>
             <div class="flex gap-3">
               <label class="field flex-1">Link check every N uplinks (0 = off)<input type="number" min="0" max="1000" x-model.number="form.lora.linkCheckEvery" /></label>
               <label class="field flex-1">Rejoin after N unanswered checks<input type="number" min="1" max="20" x-model.number="form.lora.linkCheckMaxFailures" /></label>

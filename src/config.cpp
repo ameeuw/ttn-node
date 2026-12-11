@@ -133,6 +133,7 @@ void loadConfig()
 #endif
     nodeConfig.uplinkIntervalS = DO_WORK_INTERVAL_SECONDS;
     nodeConfig.adr = LORAWAN_ADR;
+    nodeConfig.singleChannel = LORAWAN_SINGLE_CHANNEL;
 
     // Saved overrides
     Preferences p;
@@ -164,6 +165,8 @@ void loadConfig()
         nodeConfig.uplinkIntervalS = p.getULong("interval");
     if (p.isKey("adr"))
         nodeConfig.adr = p.getBool("adr");
+    if (p.isKey("single_ch"))
+        nodeConfig.singleChannel = p.getBool("single_ch");
     if (p.isKey("lc_every"))
         nodeConfig.linkCheckEvery = p.getUShort("lc_every");
     if (p.isKey("lc_maxfail"))
@@ -199,6 +202,7 @@ void configToJson(JsonObject out)
     lora["version"] = nodeConfig.hasNwkKey ? "1.1" : "1.0.x";
     lora["uplinkInterval"] = nodeConfig.uplinkIntervalS;
     lora["adr"] = nodeConfig.adr;
+    lora["singleChannel"] = nodeConfig.singleChannel;
     lora["linkCheckEvery"] = nodeConfig.linkCheckEvery;
     lora["linkCheckMaxFailures"] = nodeConfig.linkCheckMaxFail;
 
@@ -231,7 +235,7 @@ bool checkCredentials(const char *user, const char *password)
 bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequired)
 {
     NodeConfig next = nodeConfig;
-    bool wifiChanged = false, loraChanged = false;
+    bool wifiChanged = false, loraChanged = false, networkChanged = false;
 
     JsonObjectConst wifi = in["wifi"];
     if (!wifi.isNull())
@@ -381,6 +385,12 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
         }
         if (lora.containsKey("adr"))
             next.adr = lora["adr"] | true;
+        if (lora.containsKey("singleChannel"))
+        {
+            bool v = lora["singleChannel"] | false;
+            networkChanged |= v != next.singleChannel; // same keys, another network: new join
+            next.singleChannel = v;
+        }
         if (lora.containsKey("linkCheckEvery"))
         {
             int v = lora["linkCheckEvery"] | -1;
@@ -415,6 +425,7 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
         p.remove("nwk_key");
     p.putULong("interval", next.uplinkIntervalS);
     p.putBool("adr", next.adr);
+    p.putBool("single_ch", next.singleChannel);
     p.putUShort("lc_every", next.linkCheckEvery);
     p.putUChar("lc_maxfail", next.linkCheckMaxFail);
     p.putUChar("ap_chan", next.apChannel);
@@ -426,11 +437,13 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
 
     if (loraChanged)
         clearLoraPersistence(); // different device: old session/nonces are meaningless
+    else if (networkChanged)
+        clearLoraPersistence(true); // keep the DevNonce counter: the server remembers used nonces
 
     xSemaphoreTake(configLock, portMAX_DELAY);
     nodeConfig = next;
     xSemaphoreGive(configLock);
     applyAuthConfig(); // web.cpp: HTTP middleware follows the new credentials immediately
-    rebootRequired = wifiChanged || loraChanged;
+    rebootRequired = wifiChanged || loraChanged || networkChanged;
     return true;
 }

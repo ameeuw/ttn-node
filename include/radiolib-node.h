@@ -101,6 +101,18 @@ extern Display_t &display;
 #define LORAWAN_ADR true
 #endif
 
+// Single-channel networks (setting lora.singleChannel, e.g. the Tasmota LoRaWAN bridge, which
+// listens on 868.1 MHz at SF9 only): joins and uplinks use the region's first default
+// channel at LORAWAN_SINGLE_CHANNEL_DR only. Needs a region with dynamic channels (EU868 ...).
+#ifndef LORAWAN_SINGLE_CHANNEL
+#define LORAWAN_SINGLE_CHANNEL false // default of the setting
+#endif
+#ifndef LORAWAN_SINGLE_CHANNEL_DR
+#define LORAWAN_SINGLE_CHANNEL_DR 3 // EU868 DR3 = SF9 (Tasmota bridge default)
+#endif
+// Largest uplink payload for the configured network (single-channel: limited by its DR).
+size_t loraMaxPayloadBytes();
+
 // Minimum pause after a failed join; the 1% duty cycle (100 x airtime) is applied on top.
 #ifndef LORAWAN_JOIN_RETRY_MIN_SECONDS
 #define LORAWAN_JOIN_RETRY_MIN_SECONDS 30
@@ -185,7 +197,7 @@ void processDownlink(uint32_t timestamp, uint8_t fPort, uint8_t *data, uint8_t d
 // Requests from other tasks (web UI). They are executed by the LoRaWAN task.
 void loraRequestRejoin(void);                                           // forget session, join again
 bool loraQueueUplink(uint8_t fPort, const uint8_t *data, size_t length); // front of uplinkQueue
-void clearLoraPersistence(void);                                        // erase saved nonces + session
+void clearLoraPersistence(bool keepNonces = false); // erase the saved session (+ DevNonce counter)
 void getLoraEventsJson(JsonArray out);                                  // newest first: {uptimeMs, time, event, state}
 
 #endif // RADIOLIB_NODE_H_

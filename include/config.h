@@ -20,6 +20,7 @@ struct NodeConfig
     bool hasNwkKey;     // true = LoRaWAN 1.1
     uint32_t uplinkIntervalS;
     bool adr;
+    bool singleChannel;        // single-channel network (Tasmota LoRaWAN bridge), see radiolib-node.h
     uint16_t linkCheckEvery;   // LinkCheckReq every N uplinks, 0 = off
     uint8_t linkCheckMaxFail;  // rejoin after this many unanswered link checks in a row
     String mqttPrefix;        // topic prefix: <prefix>/status/lora, <prefix>/lora/uplink, ...

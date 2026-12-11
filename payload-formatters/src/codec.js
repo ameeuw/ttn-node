@@ -208,7 +208,10 @@ function encode(payload, input, context) {
 var ID_RE = /^[a-z0-9_-]{1,16}$/;
 var NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,23}$/;
 
-function validatePayload(p, where) {
+// maxBytes: the device's limit (GET /api/payloads limits.maxBytes; 115 on a single-channel
+// network at DR3), default LIMITS.maxBytes.
+function validatePayload(p, where, maxBytes) {
+  maxBytes = maxBytes || LIMITS.maxBytes;
   if (!ID_RE.test(p.id || "")) return where + ".id: 1-16 characters a-z 0-9 _ -";
   where = "payload '" + p.id + "'";
   if (p.name !== undefined && (typeof p.name !== "string" || p.name.length > 32)) return where + ": name max 32 characters";
@@ -241,17 +244,17 @@ function validatePayload(p, where) {
     if (f.offset !== undefined && (typeof f.offset !== "number" || !isFinite(f.offset)))
       return fw + " (" + f.name + "): offset must be a number";
   }
-  if (payloadSize(p) > LIMITS.maxBytes) return where + ": " + payloadSize(p) + " bytes, max " + LIMITS.maxBytes;
+  if (payloadSize(p) > maxBytes) return where + ": " + payloadSize(p) + " bytes, max " + maxBytes;
   return null;
 }
 
-function validate(payloads) {
+function validate(payloads, maxBytes) {
   if (!Array.isArray(payloads)) return "payloads must be an array";
   if (payloads.length > LIMITS.maxPayloads) return "max " + LIMITS.maxPayloads + " payloads";
   var ids = {};
   var ports = {};
   for (var i = 0; i < payloads.length; i++) {
-    var err = validatePayload(payloads[i], "payload " + (i + 1));
+    var err = validatePayload(payloads[i], "payload " + (i + 1), maxBytes);
     if (err) return err;
     if (ids[payloads[i].id]) return "duplicate id '" + payloads[i].id + "'";
     if (ports[payloads[i].fPort]) return "fPort " + payloads[i].fPort + " used by '" + ports[payloads[i].fPort] + "' and '" + payloads[i].id + "'";
@@ -295,6 +298,137 @@ function buildFormatter(payloads) {
   ].join("\n");
 }
 
+// ---------------------------------------------------------------------------
+// Tasmota LoRaWAN bridge decoder (Berry), for LwDecode.be from
+// tasmota/berry/lorawan/decoders: same field names and values as decode(). Berry on
+// Tasmota has 32-bit ints and single-precision reals, so scaled values carry ~7
+// significant digits (latitude * 1e7: about 0.5 m).
+// ---------------------------------------------------------------------------
+function berryNumber(v) {
+  var s = String(v);
+  return /[.eE]/.test(s) || s === "NaN" ? s : s + ".0";
+}
+
+function buildTasmotaDecoder(payloads) {
+  var defs = payloads.map(function (p) {
+    var fields = p.fields.map(function (f) {
+      var scale = f.scale === undefined ? 1 : f.scale;
+      return "[" + JSON.stringify(f.name) + ", " + JSON.stringify(f.type) + ", " + berryNumber(scale) + ", " + berryNumber(f.offset || 0) + "]";
+    });
+    return "    [" + JSON.stringify(p.id) + ", " + p.fPort + ", " + payloadSize(p) + ", [\n      " + fields.join(",\n      ") + "]]";
+  });
+  return [
+    "# ttn-node uplink decoder for the Tasmota LoRaWAN bridge, generated " + new Date().toISOString().slice(0, 10) + ".",
+    "# Regenerate (ttn-node web UI > Payloads > Tasmota decoder) after changing payload definitions.",
+    "# Install: upload this file as ttn-node.be and LwDecode.be to the Tasmota file system,",
+    "# add load(\"LwDecode.be\") to autoexec.be, then: LoRaWanDecoder<n> ttn-node.be, BrRestart.",
+    "",
+    "import string",
+    "import math",
+    "",
+    "if !global.ttnNodeNodes      # survives decoder reloads",
+    "  global.ttnNodeNodes = {}",
+    "end",
+    "",
+    "class LwDecoTtnNode",
+    "  static var hashCheck = false  # identical payloads (e.g. unchanged sensors) are still published",
+    "",
+    "  # [id, fPort, size, [[name, type, scale, offset], ...]]",
+    "  static var PAYLOADS = [",
+    defs.join(",\n"),
+    "  ]",
+    "",
+    "  static def deviceInfo()",
+    "    return {\"manufacturer\": \"ttn-node\", \"model\": \"ttn-node\"}",
+    "  end",
+    "",
+    "  static def HAssSensors()",
+    "    return {}",
+    "  end",
+    "",
+    "  # Integer types: the largest value means \"no value\" (nil). f32/f64: NaN = no value.",
+    "  static def field(b, o, t, scale, offset)",
+    "    var v",
+    "    if t == \"u8\"  v = b.get(o, 1)    if v == 0xFF return nil end",
+    "    elif t == \"i8\"  v = b.geti(o, 1)   if v == 0x7F return nil end",
+    "    elif t == \"u16\" v = b.get(o, 2)    if v == 0xFFFF return nil end",
+    "    elif t == \"i16\" v = b.geti(o, 2)   if v == 0x7FFF return nil end",
+    "    elif t == \"i32\" v = b.geti(o, 4)   if v == 0x7FFFFFFF return nil end",
+    "    elif t == \"u32\"",
+    "      v = b.get(o, 4)                 # 32-bit int: values >= 2^31 come back negative",
+    "      if v == -1 return nil end",
+    "      if v < 0 v = real(v) + 4294967296.0 end",
+    "    elif t == \"f32\"",
+    "      v = b.getfloat(o)",
+    "      if math.isnan(v) return nil end",
+    "    else                              # f64: no native getter",
+    "      var top = b.get(o + 6, 2)",
+    "      var e = (top >> 4) & 0x7FF",
+    "      var frac = (top & 0xF) * 281474976710656.0 + b.get(o + 4, 2) * 4294967296.0 + b.get(o + 2, 2) * 65536.0 + b.get(o, 2)",
+    "      if e == 0x7FF",
+    "        if frac != 0 return nil end",
+    "        v = math.inf",
+    "      elif e == 0",
+    "        v = frac * math.pow(2, -1074)",
+    "      else",
+    "        v = (1 + frac / 4503599627370496.0) * math.pow(2, e - 1023)",
+    "      end",
+    "      if top & 0x8000 v = -v end",
+    "    end",
+    "    if scale != 1 || offset != 0",
+    "      v = v / scale + offset",
+    "    end",
+    "    return v",
+    "  end",
+    "",
+    "  static def decodeUplink(Name, Node, RSSI, FPort, Bytes)",
+    "    var data = {}",
+    "    var p",
+    "    for q: LwDecoTtnNode.PAYLOADS",
+    "      if q[1] == FPort p = q break end",
+    "    end",
+    "    if p == nil",
+    "      data[\"Warning\"] = string.format(\"no payload definition for fPort %i\", FPort)",
+    "      return data",
+    "    end",
+    "    data[\"PayloadId\"] = p[0]",
+    "    if size(Bytes) < p[2]",
+    "      data[\"Error\"] = string.format(\"payload '%s' needs %i bytes, got %i\", p[0], p[2], size(Bytes))",
+    "      return data",
+    "    end",
+    "    var b = bytes()",
+    "    for i: 0 .. size(Bytes) - 1",
+    "      b.add(Bytes[i], 1)",
+    "    end",
+    "    var sizes = {\"u8\": 1, \"i8\": 1, \"u16\": 2, \"i16\": 2, \"u32\": 4, \"i32\": 4, \"f32\": 4, \"f64\": 8}",
+    "    var o = 0",
+    "    for f: p[3]",
+    "      data[f[0]] = LwDecoTtnNode.field(b, o, f[1], f[2], f[3])",
+    "      o += sizes[f[1]]",
+    "    end",
+    "    global.ttnNodeNodes[Node] = [Name, Node, tasmota.rtc(\"local\"), RSSI, p[0], data]",
+    "    return data",
+    "  end",
+    "",
+    "  static def add_web_sensor()",
+    "    var msg = \"\"",
+    "    for n: global.ttnNodeNodes",
+    "      msg += lwdecode.header(n[0], \"ttn-node \" + n[4], 1000, 0, n[3], n[2])",
+    "      msg += \"<tr class='htr'><td colspan='4'>&#9478;\"",
+    "      for k: n[5].keys()",
+    "        if k != \"PayloadId\" msg += string.format(\" %s %s\", k, str(n[5][k])) end",
+    "      end",
+    "      msg += \"{e}\"",
+    "    end",
+    "    return msg",
+    "  end",
+    "end",
+    "",
+    "LwDeco = LwDecoTtnNode",
+    "",
+  ].join("\n");
+}
+
 module.exports = {
   TYPES,
   LIMITS,
@@ -308,4 +442,5 @@ module.exports = {
   validatePayload,
   fittingDataRates,
   buildFormatter,
+  buildTasmotaDecoder,
 };
