@@ -50,10 +50,6 @@ TTN device settings: frequency plan `EU_863_870_TTN`, LoRaWAN 1.0.x or 1.1. The 
 DevNonce counter and session in flash; after erasing the flash or changing keys, reset the used
 DevNonces of the device in the TTN console.
 
-**Upgrading from a RadioLib 7.x build:** RadioLib 8 stores nonces and session in a new
-format. The first boot removes the old ones (event `nonces_reset`) and starts again at DevNonce 0,
-so reset the used DevNonces of the device on TTN once (or enable "Resets join nonces").
-
 ## Web UI
 
 Single page (Alpine.js + Tailwind, ~30 KB gzipped, served from LittleFS):

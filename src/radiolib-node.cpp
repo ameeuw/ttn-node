@@ -121,8 +121,7 @@ static void publishLoraEvent(const char *event, int16_t state)
 // Persistence: DevNonce/JoinNonce counters and the session (frame counters, keys)
 // survive reboots, so the node neither reuses DevNonces (rejected by LoRaWAN 1.0.4/1.1
 // servers) nor rejoins on every boot. RadioLib 8 calls these whenever a buffer changes
-// (join, uplink, MAC commands). RadioLib 7.x used another layout under the keys
-// "nonces"/"session"; those are removed at boot (the LNS needs a DevNonce reset once).
+// (join, uplink, MAC commands).
 // ---------------------------------------------------------------------------
 static const char *KEY_PERSIST = "persist8";
 static const char *KEY_SESSION = "session8";
@@ -197,14 +196,6 @@ static void interruptibleDelay(uint32_t ms)
 
 static void restorePersistence()
 {
-    // RadioLib 7.x buffers can't be read by 8.x.
-    if (store.isKey("nonces") || store.isKey("session"))
-    {
-        store.remove("nonces");
-        store.remove("session");
-        Serial.println(F("[LoRaWAN] removed RadioLib 7.x nonces/session: DevNonces restart at 0"));
-        publishLoraEvent("nonces_reset", 0);
-    }
     if (!store.isKey(KEY_PERSIST))
     {
         Serial.println(F("[LoRaWAN] no saved nonces, starting fresh"));
