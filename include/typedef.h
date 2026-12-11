@@ -1,86 +1,6 @@
 #ifndef typedef_h
 #define typedef_h
 
-// Payload structs
-
-struct telemetry
-{
-    float temp;
-    float hum;
-    float voltage;
-    float current;
-    float power;
-    uint16_t counter;
-    uint32_t t;
-    static constexpr uint8_t fport = 11;
-};
-
-struct tracerStruct
-{
-    float batteryTemperature;
-    float batterySoc;
-    float batteryVoltage;
-    float batteryCurrent;
-    float pvVoltage;
-    float pvCurrent;
-    float pvPower;
-    float loadVoltage;
-    float loadCurrent;
-    float loadPower;
-    float consumptionDay;
-    float consumptionSum;
-    float productionSum;
-    float batteryMaxVoltage;
-    int32_t t;
-    uint16_t counter;
-    static constexpr uint8_t fport = 12;
-};
-
-struct meterStruct
-{
-    float batteryVoltage;
-    float loadPower;
-    float consumptionSum;
-    int32_t t;
-    uint16_t counter;
-    static constexpr uint8_t fport = 13;
-};
-
-struct co2Struct
-{
-    uint16_t co2;
-    uint16_t illuminance;
-    int32_t t;
-    uint16_t counter;
-    static constexpr uint8_t fport = 14;
-};
-
-struct gpsStruct
-{
-    double latitude;
-    double longitude;
-    double altitude;
-    double speed;
-    int32_t t;
-    uint16_t counter;
-    static constexpr uint8_t fport = 15;
-};
-
-struct coolboxStruct
-{
-    float inflowTemperature;
-    float outflowTemperature;
-    uint16_t flowCounter;
-    uint16_t tec1Current;
-    uint16_t tec2Current;
-    float waterTemperature;
-    float airTemperature;
-    float humidity;
-    int32_t t;
-    uint16_t counter;
-    static constexpr uint8_t fport = 16;
-};
-
 // Message queue stucts
 
 typedef struct linkMessage
@@ -103,83 +23,70 @@ typedef struct tasmotaNode
     String topic;
 } tasmotaNode;
 
+// Last `capacity` link messages (copies). Written by the LoRaWAN/downlink tasks, read by
+// the web server task, hence the mutex.
 class CircularBuffer
 {
 private:
     static const int capacity = 10;
-    linkMessage buffer[capacity];
-    int head;
-    int tail;
-    bool full;
+    linkMessage buffer[capacity] = {};
+    uint32_t stamp[capacity] = {}; // millis() when added
+    time_t utc[capacity] = {};     // UTC when added, 0 = clock not set
+    int head = 0;
+    int tail = 0;
+    bool full = false;
+    SemaphoreHandle_t lock = xSemaphoreCreateMutex();
+
+    int sizeUnlocked() const
+    {
+        if (full)
+            return capacity;
+        return tail >= head ? tail - head : capacity + tail - head;
+    }
 
 public:
-    CircularBuffer() : head(0), tail(0), full(false) {}
-
-    void add(const linkMessage &message)
+    void add(const linkMessage &message, time_t utcNow)
     {
+        uint8_t *copy = (uint8_t *)pvPortMalloc(message.length ? message.length : 1);
+        if (copy == NULL)
+            return;
+        memcpy(copy, message.data, message.length);
+
+        xSemaphoreTake(lock, portMAX_DELAY);
+        vPortFree(buffer[tail].data); // free the entry being overwritten
         buffer[tail].fport = message.fport;
         buffer[tail].length = message.length;
-        vPortFree(buffer[tail].data);                                                  // free old message data region
-        buffer[tail].data = (uint8_t *)pvPortMalloc(message.length * sizeof(uint8_t)); // allocate new message data region
-        memcpy(buffer[tail].data, message.data, message.length * sizeof(uint8_t));     // copy new message data to region
-
+        buffer[tail].data = copy;
+        stamp[tail] = millis();
+        utc[tail] = utcNow;
         tail = (tail + 1) % capacity;
-
         if (full)
-        {
             head = (head + 1) % capacity;
-        }
-
         full = full || tail == head;
+        xSemaphoreGive(lock);
     }
 
-    void print()
+    // Oldest first. `fn(JsonObject, fPort, data, length, uptimeMs, time)` writes one item
+    // (status.cpp linkMessageJson), keeping REST and MQTT in the same shape.
+    template <typename F>
+    void toJson(JsonArray out, F fn)
     {
-        int count = size();
-        Serial.printf("count: %d, head: %d, tail: %d\n", count, head, tail);
+        xSemaphoreTake(lock, portMAX_DELAY);
+        int count = sizeUnlocked();
         for (int i = 0; i < count; i++)
         {
             int index = (head + i) % capacity;
-            Serial.printf("index: %d, fPort: %d, length: %d, data: ", index, buffer[index].fport, buffer[index].length);
-            for (uint8_t i = 0; i < buffer[index].length; i++)
-            {
-                Serial.printf("%d ", buffer[index].data[i]);
-            }
-            Serial.println();
+            fn(out.createNestedObject(), buffer[index].fport, buffer[index].data, buffer[index].length, stamp[index], utc[index]);
         }
+        xSemaphoreGive(lock);
     }
 
-    void getLoraStatusJson(DynamicJsonDocument &doc)
+    int size()
     {
-        int count = size();
-        JsonArray last = doc["lora"]["uplink"].createNestedArray("last");
-        for (int i = 0; i < count; i++)
-        {
-            int index = (head + i) % capacity;
-
-            DynamicJsonDocument msg(1024);
-            JsonArray bytes = msg.createNestedArray("bytes");
-            msg["fPort"] = buffer[index].fport;
-            msg["length"] = buffer[index].length;
-            for (uint8_t i = 0; i < buffer[index].length; i++)
-            {
-                bytes.add(buffer[index].data[i]);
-            }
-            last.add(msg);
-        }
-    }
-
-    int size() const
-    {
-        if (full)
-        {
-            return capacity;
-        }
-        if (tail >= head)
-        {
-            return tail - head;
-        }
-        return capacity + tail - head;
+        xSemaphoreTake(lock, portMAX_DELAY);
+        int n = sizeUnlocked();
+        xSemaphoreGive(lock);
+        return n;
     }
 };
 

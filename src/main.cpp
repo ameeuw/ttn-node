@@ -1,11 +1,6 @@
 #include <include.h>
-
-#include "IPv6Address.h"
-
-#define HTTP_PORT 80
-#define DNS_PORT 53
-DNSServer dnsServer;
-AsyncWebServer server(HTTP_PORT);
+#include "config.h"
+#include "web.h"
 
 // Task definitions
 void statusTask(void *parameter);
@@ -19,7 +14,7 @@ void initTasks(void)
       10000,         /* Stack size in words. */
       NULL,          /* Parameter passed as input of the task */
       1,             /* Priority of the task. */
-      NULL,          /* Task handle. */
+      &StatusTask,   /* Task handle. */
       1              /* Pinned CPU core. */
   );
 }
@@ -133,61 +128,84 @@ time_t time_provider()
 }
 #endif // USE_RTC
 
+// Access point (always) + station (if configured). The AP keeps the captive portal
+// available; with station mode the UI is also reachable at http://<hostname>.local.
+static void initWiFi()
+{
+  WiFi.persistent(false);
+  WiFi.setHostname(nodeConfig.hostname.c_str());
+  bool sta = nodeConfig.staSsid.length() > 0;
+  WiFi.mode(sta ? WIFI_AP_STA : WIFI_AP);
+
+  const char *apPassword = nodeConfig.apPassword.length() ? nodeConfig.apPassword.c_str() : NULL;
+  if (!apPassword)
+    Serial.println(F("WARNING: access point is open (no password configured)"));
+  // Channels 1-11 only: ESP-IDF 5's default "world" country code rejects 12/13 (softAP()
+  // then fails). In AP+STA mode the AP follows the station's channel.
+  WiFi.softAP(nodeConfig.apSsid.c_str(), apPassword, nodeConfig.apChannel, false, 10);
+  Serial.printf("WiFi AP '%s' at %s\n", nodeConfig.apSsid.c_str(), WiFi.softAPIP().toString().c_str());
+
+  if (sta)
+  {
+    WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info)
+                 {
+                   if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP)
+                   {
+                     Serial.printf("WiFi station connected: http://%s/ (http://%s.local/)\n",
+                                   WiFi.localIP().toString().c_str(), nodeConfig.hostname.c_str());
+#ifdef USE_DISPLAY
+                     display.clearLine(ROW_3);
+                     display.setCursor(COL_0, ROW_3);
+                     display.print(WiFi.localIP().toString());
+#endif
+                   }
+                   else if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED)
+                   {
+                     Serial.println(F("WiFi station disconnected, retrying"));
+                   } });
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(nodeConfig.staSsid.c_str(), nodeConfig.staPassword.c_str());
+    Serial.printf("WiFi station: connecting to '%s'\n", nodeConfig.staSsid.c_str());
+  }
+
+  if (!MDNS.begin(nodeConfig.hostname.c_str()))
+    Serial.println(F("Error setting up MDNS responder!"));
+  else
+    MDNS.addService("http", "tcp", 80);
+}
+
 void setup()
 {
-#if defined(DEV2)
-  WiFi.softAP("conode_dev", NULL, 12, false, 10);
-  // WiFi.softAP("TTGO_v2_0002");
-  if (!MDNS.begin("ludwig"))
-    Serial.println("Error setting up MDNS responder!");
-#elif defined(DEV3)
-  WiFi.softAP("LOPY_0001");
-#elif defined(DEV4)
-  WiFi.softAP("LOPY_0002");
-#elif defined(BOARD_TBEAM)
-  WiFi.softAP("LUDWIG", WIFI_PASSWORD, 12, false, 10);
-  if (!MDNS.begin("ludwig"))
-    Serial.println("Error setting up MDNS responder!");
-#elif defined(BOARD_DEV)
-  WiFi.softAP("conode_dev", NULL, 12, false, 10);
-  if (!MDNS.begin("ludwig"))
-    Serial.println("Error setting up MDNS responder!");
-#endif
-  serial.begin(115200);
+  serial.begin(MONITOR_SPEED);
+  loadConfig();
+  payloadsInit();
 
 #ifdef BOARD_TBEAM
   startup_axp();
   axp_print();
   delay(3000);
   setup_axp();
-  end_gps();
+  powerUpdate();
 #endif // BOARD_TBEAM
 
 #ifdef USE_RTC
+  // Only use the RTC as time source if it answers: a missing RTC would otherwise
+  // overwrite time from GPS/network every few seconds with garbage.
   if (!rtc.begin())
   {
-    Serial.println("Couldn't find RTC");
-    Serial.flush();
-    // while (1)
-    //   delay(10);
+    Serial.println("Couldn't find RTC (time comes from GPS/network instead)");
   }
   else
   {
-    Serial.println("RTC found");
-  }
-
+  Serial.println("RTC found");
   setSyncProvider(time_provider); // sets Time Library to RTC time
   setSyncInterval(5);
 
   if (!rtc.isrunning())
   {
     Serial.println("RTC is NOT running, let's set the time!");
-    // When time needs to be set on a new device, or after a power loss, the
-    // following line sets the RTC to the date & time this sketch was compiled
+    // Set the RTC to the date & time this sketch was compiled
     rtc.adjust(DateTime(F(__DATE__), F(__TIME__)));
-    // This line sets the RTC with an explicit date & time, for example to set
-    // January 21, 2014 at 3am you would call:
-    // rtc.adjust(DateTime(2014, 1, 21, 3, 0, 0));
   }
   else
   {
@@ -196,99 +214,18 @@ void setup()
   delay(1000);
   DateTime now = rtc.now();
   Serial.println(String("Time:\t") + now.timestamp(DateTime::TIMESTAMP_FULL));
+  }
 #endif
   initFS();
 
-  dnsServer.start(DNS_PORT, "*", WiFi.softAPIP());
-  server.on("/status/lora", HTTP_GET, [](AsyncWebServerRequest *request)
-            {
-              DynamicJsonDocument doc(8192);
-              getLoraStatusJson(doc);
-              String message;
-              serializeJson(doc, message);
-              request->send(200, "text/json", message); });
-  server.on("/status/registry", HTTP_GET, [](AsyncWebServerRequest *request)
-            {
-              DynamicJsonDocument doc(1024);
-              getRegistryStatusJson(doc);
-              String message;
-              serializeJson(doc, message);
-              request->send(200, "text/json", message); });
-  server.on("/status/task", HTTP_GET, [](AsyncWebServerRequest *request)
-            {
-              DynamicJsonDocument doc(2048);
-              getTaskStatusJson(doc);
-              String message;
-              serializeJson(doc, message);
-              request->send(200, "text/json", message); });
-  server.on("/status/system", HTTP_GET, [](AsyncWebServerRequest *request)
-            {
-              DynamicJsonDocument doc(1024);
-              getSystemStatusJson(doc);
-              String message;
-              serializeJson(doc, message);
-              request->send(200, "text/json", message); });
-  server.on("/status", HTTP_GET, [](AsyncWebServerRequest *request)
-            {
-              DynamicJsonDocument doc(8192);
-              getStatusJson(doc);
-              String message;
-              serializeJson(doc, message);
-              request->send(200, "text/json", message); });
-  server.on("/lora/lastUplinks", HTTP_GET, [](AsyncWebServerRequest *request)
-            {
-              DynamicJsonDocument doc(8192);
-              lastUplinks.getLoraStatusJson(doc);
-              String message;
-              serializeJson(doc, message);
-              request->send(200, "text/json", message); });
-  server.on("/command", HTTP_GET, [](AsyncWebServerRequest *request)
-            {
-    char response[100];
-
-    if (request->params() > 0) {
-      AsyncWebParameter* p = request->getParam(0);
-      if (strcmp(p->value().c_str(), "CMD_SET_TIME") == 0) {
-        Serial.println("SETTING TIME");
-        uint32_t timestamp = request->getParam(1)->value().toInt();
-        Serial.print("Timestamp: ");
-        Serial.println(timestamp);
-#ifdef USE_RTC
-        rtc.adjust(DateTime(timestamp));
-#else
-        setTime(timestamp);
-#endif // USE_RTC
-        Serial.println("SENDING RESPONSE.");
-        sprintf(
-          response,
-          "%i",
-          timestamp
-        );
-        request->send(200, "text/plain", response);
-      } else {
-        Serial.println("NO VALID COMMAND!");
-        request->send(200, "text/plain", "NO VALID CMD!");
-      }
-    } });
-#ifdef USE_SD
-  server.serveStatic("/", SD, "/");
-#else
-  server.serveStatic("/", LittleFS, "/");
-#endif // USE_SD
-  server.onNotFound([](AsyncWebServerRequest *request)
-                    {
-    Serial.println("NotFound! Serving index.html!");
-#ifdef USE_SD
-    request->send(SD, "/index.html", "text/html"); });
-#else
-    request->send(LittleFS, "/index.html", "text/html"); });
-#endif // USE_SD
-  // AsyncElegantOTA.begin(&server); // Start ElegantOTA
-  server.begin();
-
 #ifndef BOARD_DEV
-  initLmic();
-#endif // BOARD_DEV
+  initRadioLib(); // board init (display, serial header) before WiFi so the IP can be shown
+#endif
+#ifdef HAS_GPS
+  initGps();
+#endif
+  initWiFi();
+  initWeb();
   initMqtt();
   initHelperTasks();
   initTasks();
@@ -296,29 +233,53 @@ void setup()
 
 void loop()
 {
-  dnsServer.processNextRequest();
+  webLoop();
 }
 
 void statusTask(void *parameter)
 {
-  const TickType_t xDelay = 30000 / portTICK_PERIOD_MS;
-  uint16_t counter = 0;
+  // Housekeeping on independent schedules (seconds since boot):
+  //  - WiFi client registry every 30 s
+  //  - MQTT status every Settings > MQTT > status interval (0 = off)
+  //  - Tasmota time sync every 180 s (GPS runs in its own task, gps.cpp)
+  //  - power/battery snapshot every POWER_UPDATE_S (PMU on I2C, only read here)
+  //  - configurable payloads with gps/interval sources (payloads.cpp), checked every second
+  uint32_t lastRegistry = 0, lastStatus = 0, lastTimeSync = 0, lastPower = 0;
+  bool first = true;
 
   while (true)
   {
-    updateClientRegistry();
-    publishStatusMessage();
+    uint32_t nowS = millis() / 1000;
 
-    if (counter % 6 == 0)
+    if (first || nowS - lastRegistry >= 30)
     {
-#ifdef BOARD_TBEAM
-      updateGPS(counter);
-#endif // BOARD_TBEAM
+      lastRegistry = nowS;
+      updateClientRegistry();
+    }
 
+    if (nowS - lastPower >= POWER_UPDATE_S)
+    {
+      lastPower = nowS;
+      powerUpdate();
+    }
+
+    uint32_t interval = nodeConfig.statusIntervalS;
+    if (statusRequested || (interval && (first || nowS - lastStatus >= interval)))
+    {
+      statusRequested = false;
+      lastStatus = nowS;
+      publishStatusMessage();
+    }
+
+    if (first || nowS - lastTimeSync >= 180)
+    {
+      lastTimeSync = nowS;
       updateNodeTime();
     }
-    counter++;
 
-    vTaskDelay(xDelay);
+    payloadsTick();
+
+    first = false;
+    vTaskDelay(pdMS_TO_TICKS(1000));
   }
 }

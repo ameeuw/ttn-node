@@ -2,7 +2,7 @@
 
 #if defined(USE_SERIAL) || defined(USE_DISPLAY)
 
-void printEvent(ostime_t timestamp,
+void printEvent(uint32_t timestamp,
                 const char *const message,
                 PrintTarget target,
                 bool clearDisplayStatusRow,
@@ -47,55 +47,18 @@ void printEvent(ostime_t timestamp,
 #endif
 }
 
-void printEvent(ostime_t timestamp,
-                ev_t ev,
-                PrintTarget target,
-                bool clearDisplayStatusRow)
-{
-#if defined(USE_DISPLAY) || defined(USE_SERIAL)
-    printEvent(timestamp, lmicEventNames[ev], target, clearDisplayStatusRow, true);
-#endif
-}
-
-void printSessionKeys(void)
-{
-#if defined(USE_SERIAL) && defined(MCCI_LMIC)
-    u4_t networkId = 0;
-    devaddr_t deviceAddress = 0;
-    u1_t networkSessionKey[16];
-    u1_t applicationSessionKey[16];
-    LMIC_getSessionKeys(&networkId, &deviceAddress,
-                        networkSessionKey, applicationSessionKey);
-
-    printSpaces(serial, MESSAGE_INDENT);
-    serial.print(F("Network Id: "));
-    serial.println(networkId, DEC);
-
-    printSpaces(serial, MESSAGE_INDENT);
-    serial.print(F("Device Address: "));
-    serial.println(deviceAddress, HEX);
-
-    printSpaces(serial, MESSAGE_INDENT);
-    serial.print(F("Application Session Key: "));
-    printHex(serial, applicationSessionKey, 16, true, '-');
-
-    printSpaces(serial, MESSAGE_INDENT);
-    serial.print(F("Network Session Key:     "));
-    printHex(serial, networkSessionKey, 16, true, '-');
-#endif
-}
-
 void printFrameCounters(PrintTarget target)
 {
+    LoraStats st = getLoraStats();
 #ifdef USE_DISPLAY
     if (target == PrintTarget::Display || target == PrintTarget::All)
     {
         display.clearLine(FRMCNTRS_ROW);
         display.setCursor(COL_0, FRMCNTRS_ROW);
         display.print(F("Up:"));
-        display.print(LMIC.seqnoUp);
+        display.print(st.fCntUp);
         display.print(F(" Dn:"));
-        display.print(LMIC.seqnoDn);
+        display.print(st.fCntDown);
     }
 #endif
 
@@ -104,30 +67,19 @@ void printFrameCounters(PrintTarget target)
     {
         printSpaces(serial, MESSAGE_INDENT);
         serial.print(F("Up: "));
-        serial.print(LMIC.seqnoUp);
+        serial.print(st.fCntUp);
         serial.print(F(",  Down: "));
-        serial.println(LMIC.seqnoDn);
+        serial.println(st.fCntDown);
     }
 #endif
 }
 
-void printDownlinkInfo(void)
+void printDownlinkInfo(uint8_t fPort, const uint8_t *data, size_t dataLength)
 {
-#if defined(USE_SERIAL) || defined(USE_DISPLAY)
-
-    uint8_t dataLength = LMIC.dataLen;
-    // bool ackReceived = LMIC.txrxFlags & TXRX_ACK;
-
     int16_t snrTenfold = getSnrTenfold();
     int8_t snr = snrTenfold / 10;
-    int8_t snrDecimalFraction = snrTenfold % 10;
-    int16_t rssi = getRssi(snr);
-
-    uint8_t fPort = 0;
-    if (LMIC.txrxFlags & TXRX_PORT)
-    {
-        fPort = LMIC.frame[LMIC.dataBeg - 1];
-    }
+    int8_t snrDecimalFraction = abs(snrTenfold % 10);
+    int16_t rssi = getRssi();
 
 #ifdef USE_DISPLAY
     display.clearLine(EVENT_ROW);
@@ -137,7 +89,7 @@ void printDownlinkInfo(void)
     if (dataLength != 0)
     {
         display.print(" Len:");
-        display.print(LMIC.dataLen);
+        display.print((unsigned)dataLength);
     }
     display.clearLine(STATUS_ROW);
     display.setCursor(COL_0, STATUS_ROW);
@@ -170,12 +122,11 @@ void printDownlinkInfo(void)
     {
         printSpaces(serial, MESSAGE_INDENT);
         serial.print(F("Length: "));
-        serial.println(LMIC.dataLen);
+        serial.println((unsigned)dataLength);
         printSpaces(serial, MESSAGE_INDENT);
         serial.print(F("Data: "));
-        printHex(serial, LMIC.frame + LMIC.dataBeg, LMIC.dataLen, true, ' ');
+        printHex(serial, data, dataLength, true, ' ');
     }
-#endif
 #endif
 }
 
@@ -184,41 +135,31 @@ void printHeader(void)
 #ifdef USE_DISPLAY
     display.clear();
     display.setCursor(COL_0, HEADER_ROW);
-    display.print(F("LMIC-node"));
+    display.print(F("RadioLib-node"));
 #ifdef ABP_ACTIVATION
     display.drawString(ABPMODE_COL, HEADER_ROW, "ABP");
 #endif
-#ifdef CLASSIC_LMIC
-    display.drawString(CLMICSYMBOL_COL, HEADER_ROW, "*");
-#endif
+// RadioLib symbol
+    display.drawString(CLMICSYMBOL_COL, HEADER_ROW, "R");
     display.drawString(COL_0, DEVICEID_ROW, deviceId);
     display.setCursor(COL_0, INTERVAL_ROW);
 #endif
 
 #ifdef USE_SERIAL
-    serial.println(F("\n\nLMIC-node\n"));
+    serial.println(F("\n\nRadioLib-node\n"));
     serial.print(F("Device-id:     "));
     serial.println(deviceId);
-    serial.print(F("LMIC library:  "));
-#ifdef MCCI_LMIC
-    serial.println(F("MCCI"));
-#else
-    serial.println(F("Classic [Deprecated]"));
-#endif
+    serial.print(F("LoRaWAN library:  "));
+    serial.println(F("RadioLib"));
     serial.print(F("Activation:    "));
 #ifdef OTAA_ACTIVATION
     serial.println(F("OTAA"));
 #else
     serial.println(F("ABP"));
 #endif
-#if defined(LMIC_DEBUG_LEVEL) && LMIC_DEBUG_LEVEL > 0
-    serial.print(F("LMIC debug:    "));
-    serial.println(LMIC_DEBUG_LEVEL);
-#endif
-    if (activationMode == ActivationMode::OTAA)
-    {
-        serial.println();
-    }
+    serial.print(F("Rx scanGuard:  "));
+    serial.print(LORAWAN_SCAN_GUARD);
+    serial.println(F(" ms\n"));
 #endif
 }
 
@@ -239,7 +180,7 @@ void printSpaces(Print &printer, uint8_t count, bool linefeed)
     printChars(printer, ' ', count, linefeed);
 }
 
-void printHex(Print &printer, uint8_t *bytes, size_t length, bool linefeed, char separator)
+void printHex(Print &printer, const uint8_t *bytes, size_t length, bool linefeed, char separator)
 {
     for (size_t i = 0; i < length; ++i)
     {
@@ -289,7 +230,9 @@ uint8_t transmitSymbol[8] = {0x18, 0x18, 0x00, 0x24, 0x99, 0x42, 0x3c, 0x00};
 void initDisplay()
 {
     display.begin();
+#ifndef USE_EPAPER
     display.setFont(u8x8_font_victoriamedium8_r);
+#endif
 }
 
 void displayTxSymbol(bool visible = true)

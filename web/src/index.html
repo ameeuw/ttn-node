@@ -2,120 +2,653 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ESP32 Dashboard</title>
+    <title>ttn-node</title>
   </head>
 
   <body
-    x-data="{ page: 'ecommerce', 'loaded': true, 'darkMode': true, 'stickyMenu': false, 'sidebarToggle': false, 'scrollTop': false }"
-    x-init="
-         darkMode = JSON.parse(localStorage.getItem('darkMode'));
-         $watch('darkMode', value => localStorage.setItem('darkMode', JSON.stringify(value)))"
-    :class="{'dark text-bodydark bg-boxdark-2': darkMode === true}"
+    x-data="app()"
+    x-init="init()"
+    :class="dark ? 'dark bg-slate-900 text-slate-200' : 'bg-slate-100 text-slate-800'"
+    class="min-h-screen font-sans text-sm"
   >
-    <!-- ===== Preloader Start ===== -->
-    <include src="./partials/preloader.html"></include>
-    <!-- ===== Preloader End ===== -->
+    <!-- Header -->
+    <header class="sticky top-0 z-10 border-b border-slate-300 bg-white/90 backdrop-blur dark:border-slate-700 dark:bg-slate-800/90">
+      <div class="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
+        <div class="flex items-baseline gap-2">
+          <span class="text-lg font-semibold">ttn-node</span>
+          <span class="text-slate-500" x-text="config.wifi?.hostname"></span>
+        </div>
+        <nav class="flex flex-wrap gap-1">
+          <template x-for="t in tabs" :key="t.id">
+            <button
+              class="rounded px-3 py-1.5"
+              :class="tab === t.id ? 'bg-blue-600 text-white' : 'hover:bg-slate-200 dark:hover:bg-slate-700'"
+              @click="tab = t.id; refresh()"
+              x-text="t.label"
+            ></button>
+          </template>
+        </nav>
+        <div class="ml-auto flex items-center gap-3">
+          <template x-if="powerBadge()">
+            <span
+              class="rounded-full px-2 py-0.5 text-xs font-medium"
+              :class="powerBadge().level === 'low' ? 'bg-red-600/20 text-red-700 dark:text-red-400' : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'"
+              :title="powerBadge().hint"
+              x-text="powerBadge().text"
+            ></span>
+          </template>
+          <span
+            class="rounded-full px-2 py-0.5 text-xs font-medium"
+            :class="lora.joined ? 'bg-green-600/20 text-green-700 dark:text-green-400' : 'bg-amber-500/20 text-amber-700 dark:text-amber-400'"
+            x-text="lora.joined ? 'joined' : 'not joined'"
+          ></span>
+          <span class="text-xs" :class="online ? 'text-slate-500' : 'text-red-500'" x-text="online ? 'live' : 'offline'"></span>
+          <button class="text-xs text-slate-500 hover:underline" @click="dark = !dark" x-text="dark ? 'light' : 'dark'"></button>
+        </div>
+      </div>
+    </header>
 
-    <!-- ===== Page Wrapper Start ===== -->
-    <div class="flex h-screen overflow-hidden">
-      <!-- ===== Sidebar Start ===== -->
-      <include src="./partials/sidebar.html"></include>
-      <!-- ===== Sidebar End ===== -->
+    <!-- Toast -->
+    <div
+      x-show="toast.text"
+      x-transition
+      class="fixed bottom-4 right-4 z-20 max-w-sm rounded px-4 py-2 shadow-lg"
+      :class="toast.error ? 'bg-red-600 text-white' : 'bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900'"
+      x-text="toast.text"
+    ></div>
 
-      <!-- ===== Content Area Start ===== -->
-      <div
-        class="relative flex flex-1 flex-col overflow-y-auto overflow-x-hidden"
-      >
-        <!-- ===== Header Start ===== -->
-        <include src="./partials/header.html" />
-        <!-- ===== Header End ===== -->
-
-        <!-- ===== Main Content Start ===== -->
-        <main>
-          <div class="mx-auto max-w-screen-2xl p-4 md:p-6 2xl:p-10">
-            <!-- ====== Cards Features Start -->
-            <div class="mt-4" x-data="{data: $store.featureCards}">
-              <include src="./partials/cards.html" />
+    <main class="mx-auto max-w-6xl space-y-4 p-4">
+      <!-- ================= LoRaWAN ================= -->
+      <section x-show="tab === 'lora'" class="space-y-4">
+        <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <template x-for="c in loraCards()" :key="c.label">
+            <div class="card">
+              <div class="label" x-text="c.label"></div>
+              <div class="value" x-text="c.value"></div>
+              <div class="hint" x-text="c.hint"></div>
             </div>
-            <!-- ====== Cards Features End -->
+          </template>
+        </div>
 
-            <!-- ====== Cards Lora Start -->
-            <div class="mt-4" x-data="{data: $store.loraCards}">
-              <include src="./partials/cards.html" />
+        <div class="grid gap-4 md:grid-cols-2">
+          <div class="card space-y-3">
+            <h2>Send uplink</h2>
+            <div class="flex flex-wrap items-end gap-2">
+              <label class="field w-20">fPort<input type="number" min="1" max="223" x-model.number="uplink.fPort" /></label>
+              <label class="field flex-1">Payload (hex)<input class="font-mono" x-model="uplink.hex" placeholder="01" /></label>
+              <button class="btn" :disabled="busy" @click="sendUplink()">Queue</button>
             </div>
-            <!-- ====== Cards Lora End -->
+            <p class="hint">
+              Goes to the front of the uplink queue and is sent when the LoRaWAN task is free
+              (duty cycle and the configured interval of <span x-text="config.lora?.uplinkInterval"></span>&nbsp;s apply).
+            </p>
+          </div>
+          <div class="card space-y-3">
+            <h2>Session</h2>
+            <p class="hint">
+              Rejoin forgets the current session (DevAddr, frame counters) and performs a new OTAA join.
+              The DevNonce counter is kept.
+            </p>
+            <button class="btn btn-warn" :disabled="busy" @click="rejoin()">Rejoin</button>
+          </div>
+        </div>
 
-            <!-- ====== Cards Memory Start -->
-            <div class="mt-4" x-data="{data: $store.memoryCards}">
-              <include src="./partials/cards.html" />
+        <div class="card">
+          <h2>Events</h2>
+          <table>
+            <thead><tr><th>when</th><th>event</th><th>status</th></tr></thead>
+            <tbody>
+              <template x-for="(e, i) in lora.events || []" :key="i">
+                <tr>
+                  <td :title="localTime(e.time)" x-text="ago(e.uptimeMs)"></td>
+                  <td x-text="e.event"></td>
+                  <td x-text="eventDetail(e)"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="grid gap-4 lg:grid-cols-2">
+          <template x-for="list in [{title: 'Last uplinks', rows: uplinks, up: true}, {title: 'Last downlinks', rows: downlinks, up: false}]" :key="list.title">
+            <div class="card">
+              <h2 x-text="list.title"></h2>
+              <table>
+                <thead><tr><th>when</th><th>fPort</th><th>bytes</th><th>decoded</th></tr></thead>
+                <tbody>
+                  <template x-for="(m, i) in list.rows.slice().reverse()" :key="i">
+                    <tr>
+                      <td :title="localTime(m.time)" x-text="ago(m.uptimeMs)"></td>
+                      <td x-text="m.fPort"></td>
+                      <td class="break-all font-mono text-xs" x-text="hex(m.bytes)"></td>
+                      <td><pre class="text-xs" x-text="decode(m, list.up)"></pre></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+              <p class="hint" x-show="!list.rows.length">none yet</p>
             </div>
-            <!-- ====== Cards Memory End -->
+          </template>
+        </div>
+      </section>
 
-            <div
-              class="mt-4 grid grid-cols-12 gap-4 md:mt-6 md:gap-6 2xl:mt-7.5 2xl:gap-7.5"
-            >
-              <!-- ====== Table HTTP Registry Start -->
-              <div class="col-span-12 xl:col-span-12">
-                <div
-                  x-data='{data: $store.clientRegistry, title: "HTTP Registry"}'
-                >
-                  <include src="./partials/table-01.html" />
-                </div>
+      <!-- ================= GPS ================= -->
+      <section x-show="tab === 'gps'" class="space-y-4">
+        <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <template x-for="c in gpsCards()" :key="c.label">
+            <div class="card">
+              <div class="label" x-text="c.label"></div>
+              <div class="value" x-text="c.value"></div>
+              <div class="hint" x-text="c.hint"></div>
+            </div>
+          </template>
+        </div>
+        <div class="card">
+          <div class="mb-2 flex flex-wrap items-baseline gap-3">
+            <h2 class="mb-0">Position</h2>
+            <a x-show="gps?.position" class="text-xs text-blue-600 hover:underline dark:text-blue-400" :href="osmLink()" target="_blank" rel="noopener">open in OpenStreetMap</a>
+            <span class="hint" x-show="gps?.position && gpsPoint() && !gpsPoint().inside">position is outside the map area</span>
+            <span class="hint" x-show="!gps?.position">no position yet: the receiver needs a clear view of the sky (a cold start can take several minutes)</span>
+          </div>
+          <template x-if="map">
+            <div class="relative mx-auto max-w-3xl">
+              <!-- viewBox set via JS: the HTML parser lowercases a bound :viewBox attribute, which SVG ignores -->
+              <svg
+                x-ref="mapSvg"
+                x-effect="const v = mapBox(); $el.setAttribute('viewBox', `${v.x} ${v.y} ${v.w} ${v.h}`)"
+                class="block max-h-[70vh] w-full cursor-grab touch-none select-none rounded bg-sky-100 active:cursor-grabbing dark:bg-slate-900"
+                @wheel.prevent="mapWheel($event)"
+                @dblclick.prevent="mapDblClick($event)"
+                @pointerdown="mapPointerDown($event)"
+                @pointermove="mapPointerMove($event)"
+                @pointerup="mapPointerUp($event)"
+                @pointercancel="mapPointerUp($event)"
+              >
+                <path :display="showDetail() ? 'none' : 'inline'" :d="map.EUROPE_PATH" class="fill-white stroke-slate-400 dark:fill-slate-700 dark:stroke-slate-500" stroke-width="0.8" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+                <g :display="showDetail() ? 'inline' : 'none'" :transform="mapDetail ? `scale(${1 / mapDetail.DETAIL_FACTOR})` : ''" stroke-linejoin="round" stroke-linecap="round">
+                  <path :d="mapDetail ? mapDetail.BORDERS : ''" class="fill-white stroke-slate-400 dark:fill-slate-700 dark:stroke-slate-500" stroke-width="0.8" vector-effect="non-scaling-stroke" />
+                  <path :display="showLocal() ? 'inline' : 'none'" :d="mapLocal ? mapLocal.URBAN : ''" class="fill-amber-100 dark:fill-slate-600" stroke="none" />
+                  <path :d="mapDetail ? mapDetail.LAKES : ''" class="fill-sky-100 stroke-sky-300 dark:fill-slate-900 dark:stroke-slate-700" stroke-width="0.6" vector-effect="non-scaling-stroke" />
+                  <path :d="mapDetail ? mapDetail.RIVERS : ''" class="stroke-sky-400 dark:stroke-sky-800" fill="none" stroke-width="1" vector-effect="non-scaling-stroke" />
+                  <path :display="showLocal() ? 'inline' : 'none'" :d="mapLocal ? mapLocal.ROADS : ''" class="stroke-amber-500/70 dark:stroke-amber-700/70" fill="none" stroke-width="1.2" vector-effect="non-scaling-stroke" />
+                </g>
+                <g x-effect="void mapView, mapDetail, mapResize; renderPlaces($el, $refs.mapSvg)"></g>
+                <!-- inside <svg>: no <template> (Alpine would create elements outside the SVG namespace) and no
+                     x-show (its hide logic fails on SVG elements): use the display attribute -->
+                <g :display="gpsPoint()?.inside ? 'inline' : 'none'">
+                  <circle :cx="gpsPoint()?.x || 0" :cy="gpsPoint()?.y || 0" :r="markerR(9)" :class="gps?.fix ? 'fill-blue-500/30 animate-ping' : 'fill-slate-500/20'" style="transform-box: fill-box; transform-origin: center" />
+                  <circle :cx="gpsPoint()?.x || 0" :cy="gpsPoint()?.y || 0" :r="markerR(4)" :class="gps?.fix ? 'fill-blue-600' : 'fill-slate-500'" class="stroke-white" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+                </g>
+              </svg>
+              <div class="absolute right-2 top-2 flex flex-col gap-1">
+                <button class="map-btn" title="Zoom in" @click="mapZoomCenter(2)">+</button>
+                <button class="map-btn" title="Zoom out" @click="mapZoomCenter(0.5)">&minus;</button>
+                <button class="map-btn" title="Zoom to position" :class="gpsPoint()?.inside ? '' : 'hidden'" @click="mapCenterOnPosition()">&#9678;</button>
+                <button class="map-btn" title="Whole map" @click="mapReset()">&#8634;</button>
               </div>
-              <!-- ====== Table HTTP Registry End -->
-
-              <!-- ====== Table Tasmota Registry Start -->
-              <div class="col-span-12 xl:col-span-12">
-                <div
-                  x-data='{data: $store.tasmotaRegistry, title: "Tasmota Registry"}'
-                >
-                  <include src="./partials/table-01.html" />
-                </div>
+              <div class="pointer-events-none absolute bottom-2 left-2 rounded bg-white/80 px-1.5 py-0.5 text-xs text-slate-700 dark:bg-slate-800/80 dark:text-slate-300" x-data="{ s: null }" x-effect="s = mapScale($refs.mapSvg)">
+                <div class="h-1 border-x-2 border-b-2 border-current" :style="`width: ${s?.px || 0}px`"></div>
+                <span x-text="s?.label"></span>
+                <span :class="mapLoading ? '' : 'hidden'"> &middot; loading detail&hellip;</span>
               </div>
-              <!-- ====== Table Tasmota Registry End -->
+            </div>
+          </template>
+          <p class="hint mt-2">Scroll, pinch or double-click to zoom (shift + double-click zooms out), drag to move. Map: Natural Earth (public domain): borders, rivers, lakes and towns down to ~1 km, roads and built-up areas from ~400 km across. The device has no internet access on its own access point, so the map is built in.</p>
+        </div>
+      </section>
 
-              <!-- ====== Table Task Registry Start -->
-              <div class="col-span-12 xl:col-span-12">
-                <div
-                  x-data='{data: $store.taskRegistry, title: "Task Registry"}'
-                >
-                  <include src="./partials/table-01.html" />
+      <!-- ================= MQTT explorer ================= -->
+      <section x-show="tab === 'mqtt'" x-data="mqttExplorer()" x-init="initExplorer()" class="space-y-4">
+        <form class="card flex flex-wrap items-end gap-3" @submit.prevent="state === 'connected' || state === 'connecting' ? disconnect() : connect()">
+          <label class="field min-w-56 flex-1">Broker (WebSocket)<input class="font-mono" x-model="url" /></label>
+          <label class="field w-36">User<input x-model="user" autocomplete="username" :placeholder="config.auth?.enabled ? 'required' : 'optional'" /></label>
+          <label class="field w-36">Password<input type="password" x-model="password" autocomplete="current-password" /></label>
+          <label class="field w-28">Subscribe<input class="font-mono" x-model="subscription" /></label>
+          <button class="btn" x-text="state === 'connected' || state === 'connecting' ? 'Disconnect' : 'Connect'"></button>
+          <div class="flex items-center gap-2 text-xs">
+            <span class="inline-block h-2.5 w-2.5 rounded-full"
+                  :class="{connected: 'bg-green-500', connecting: 'bg-amber-500 animate-pulse', error: 'bg-red-500', disconnected: 'bg-slate-400'}[state]"></span>
+            <span x-text="state"></span>
+            <span class="text-red-500" x-text="error"></span>
+          </div>
+          <p class="hint w-full" x-show="config.auth?.enabled">Authentication is on: the broker needs the same user and password as this web UI (kept only for this browser session).</p>
+        </form>
+
+        <div class="grid gap-4 lg:grid-cols-5">
+          <div class="card lg:col-span-2">
+            <div class="mb-2 flex items-center gap-2">
+              <h2 class="mb-0">Topics</h2>
+              <span class="hint" x-text="`${topicCount} topics, ${totalMessages} messages`"></span>
+              <button type="button" class="ml-auto text-xs text-slate-500 hover:underline" @click="clear()">clear</button>
+            </div>
+            <input class="mb-2 w-full rounded border border-slate-300 bg-white px-2 py-1 text-sm dark:border-slate-600 dark:bg-slate-900" x-model="filter" placeholder="filter topics" />
+            <div class="max-h-[60vh] overflow-auto font-mono text-xs">
+              <template x-for="r in rows()" :key="r.path">
+                <div class="flex cursor-pointer items-baseline gap-1 rounded px-1 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-700"
+                     :class="selected === r.path && 'bg-blue-600/15'" :style="`padding-left: ${r.depth * 14 + 4}px`" @click="select(r.path)">
+                  <span class="w-3 shrink-0 text-slate-400" @click.stop="r.hasChildren && toggle(r.path)" x-text="r.hasChildren ? (r.open ? '▾' : '▸') : ''"></span>
+                  <span class="font-semibold" x-text="r.name"></span>
+                  <span class="text-slate-400" x-text="`(${r.count})`"></span>
+                  <span class="truncate text-slate-500" x-show="!r.hasChildren || !r.open" x-text="r.preview"></span>
                 </div>
-              </div>
-              <!-- ====== Table Task Registry End -->
-
-              <!-- ====== Table LoRa Uplinks Start -->
-              <div class="col-span-12 xl:col-span-12">
-                <div x-data='{data: $store.lastUplinks, title: "LoRa Uplinks"}'>
-                  <include src="./partials/table-01.html" />
-                </div>
-              </div>
-              <!-- ====== Table LoRa Uplinks End -->
-
-              <!-- ====== Chart One Start -->
-              <!-- <include src="./partials/chart-01.html" /> -->
-              <!-- ====== Chart One End -->
-
-              <!-- ====== Chart Two Start -->
-              <!-- <include src="./partials/chart-02.html" /> -->
-              <!-- ====== Chart Two End -->
-
-              <!-- ====== Chart Three Start -->
-              <!-- <include src="./partials/chart-03.html" /> -->
-              <!-- ====== Chart Three End -->
-
-              <!-- ====== Chat Card Start -->
-              <!-- <include src="./partials/chat.html" /> -->
-              <!-- ====== Chat Card End -->
+              </template>
+              <p class="hint" x-show="state === 'connected' && !totalMessages">waiting for messages…</p>
+              <p class="hint" x-show="state !== 'connected' && !totalMessages">connect to see the topics</p>
             </div>
           </div>
-        </main>
-        <!-- ===== Main Content End ===== -->
-      </div>
-      <!-- ===== Content Area End ===== -->
-    </div>
-    <!-- ===== Page Wrapper End ===== -->
+
+          <div class="space-y-4 lg:col-span-3">
+            <div class="card">
+              <template x-if="node()">
+                <div class="space-y-2">
+                  <div class="flex flex-wrap items-baseline gap-2">
+                    <h2 class="mb-0 break-all font-mono" x-text="selected"></h2>
+                    <button type="button" class="text-xs text-blue-600 hover:underline dark:text-blue-400" @click="navigator.clipboard?.writeText(selected)">copy topic</button>
+                  </div>
+                  <template x-if="node().last">
+                    <div class="space-y-2">
+                      <div class="hint" x-text="`${clock(node().last.at)}, ${node().last.size} bytes, QoS ${node().last.qos}${node().last.retain ? ', retained' : ''}${node().last.json !== undefined ? ', JSON' : node().last.text === null ? ', binary' : ''}`"></div>
+                      <pre class="max-h-[40vh] overflow-auto rounded bg-slate-100 p-2 text-xs dark:bg-slate-900" x-text="pretty(node().last)"></pre>
+                      <h2 class="pt-2">History</h2>
+                      <table>
+                        <thead><tr><th>time</th><th>value</th></tr></thead>
+                        <tbody>
+                          <template x-for="(m, i) in node().history" :key="i">
+                            <tr><td class="whitespace-nowrap" x-text="clock(m.at)"></td><td class="break-all font-mono text-xs" x-text="preview(m)"></td></tr>
+                          </template>
+                        </tbody>
+                      </table>
+                    </div>
+                  </template>
+                  <p class="hint" x-show="!node().last">no message on this topic itself, only below it</p>
+                </div>
+              </template>
+              <p class="hint" x-show="!node()">select a topic</p>
+            </div>
+
+            <form class="card space-y-3" @submit.prevent="publish()">
+              <h2>Publish</h2>
+              <label class="field">Topic<input class="font-mono" x-model="pub.topic" placeholder="e.g. cmnd/tasmota/POWER" /></label>
+              <label class="field">Payload<textarea rows="4" class="rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-sm text-slate-800 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200" x-model="pub.payload"></textarea></label>
+              <div class="flex flex-wrap items-center gap-3">
+                <label class="field w-20">QoS<select x-model="pub.qos"><option value="0">0</option><option value="1">1</option></select></label>
+                <label class="mt-4 flex items-center gap-2"><input type="checkbox" x-model="pub.retain" /> retain</label>
+                <button type="button" class="mt-4 text-xs text-slate-500 hover:underline" @click="formatPayload()">format JSON</button>
+                <button class="btn ml-auto" :disabled="state !== 'connected'">Publish</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= Payloads ================= -->
+      <section x-show="tab === 'payloads'" x-data="payloadEditor()" x-init="initPayloads()" class="space-y-4">
+        <div class="card space-y-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="mb-0 mr-auto">Uplink payloads</h2>
+            <span class="hint" x-show="defaults && !dirty">built-in defaults</span>
+            <span class="text-xs text-amber-600 dark:text-amber-400" x-show="dirty">unsaved changes</span>
+            <button class="btn-sm" @click="addPayload()">+ New</button>
+            <button class="btn-sm" @click="discard()" :disabled="!dirty">Discard</button>
+            <button class="btn" @click="save()" :disabled="busy || !dirty || !!validation">Save</button>
+          </div>
+          <p class="text-xs text-red-600 dark:text-red-400" x-show="dirty && validation" x-text="validation"></p>
+          <div class="overflow-x-auto">
+            <table>
+              <thead><tr><th>on</th><th>payload</th><th>fPort</th><th>source</th><th>size</th><th>state</th></tr></thead>
+              <tbody>
+                <template x-for="(d, i) in draft" :key="i">
+                  <tr class="cursor-pointer" :class="i === sel ? 'bg-blue-500/10' : 'hover:bg-slate-500/5'" @click="select(i)">
+                    <td @click.stop><input type="checkbox" x-model="d.enabled" /></td>
+                    <td><span class="font-mono" x-text="d.id"></span> <span class="hint" x-text="d.name"></span></td>
+                    <td x-text="d.fPort"></td>
+                    <td class="min-w-[9rem]" x-text="sourceText(d)"></td>
+                    <td :class="size(d) > 51 ? 'text-amber-600 dark:text-amber-400' : ''" :title="drText(d)" x-text="size(d) + ' B'"></td>
+                    <td class="text-xs" x-text="stateText(d)"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <p class="hint">
+            Payloads are queued when their source has new data and sent one at a time, at most every
+            <span x-text="config.lora?.uplinkInterval"></span>&nbsp;s (Settings &gt; LoRaWAN); a newer message replaces one that
+            is still waiting. Changes apply immediately after saving.
+          </p>
+        </div>
+
+        <template x-if="current">
+          <div class="space-y-4">
+            <!-- editor -->
+            <div class="card space-y-3">
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="mb-0 mr-auto">Definition</h2>
+                <button class="btn-sm" @click="duplicatePayload()">Duplicate</button>
+                <button class="btn-sm text-red-600 dark:text-red-400" @click="removePayload()">Remove</button>
+              </div>
+              <div class="flex flex-wrap gap-3">
+                <label class="field w-36">ID<input class="font-mono" x-model="current.id" maxlength="16" /></label>
+                <label class="field min-w-[10rem] flex-1">Name<input x-model="current.name" maxlength="32" /></label>
+                <label class="field w-20">fPort<input type="number" min="1" max="223" x-model.number="current.fPort" /></label>
+                <label class="mt-5 flex items-center gap-2"><input type="checkbox" x-model="current.enabled" /> enabled</label>
+              </div>
+              <div class="flex flex-wrap gap-3">
+                <label class="field w-36">Source
+                  <select :value="current.source.type" @change="setSourceType($event.target.value)">
+                    <option value="mqtt">MQTT topic</option>
+                    <option value="gps" :disabled="!sources.gps">GPS position</option>
+                    <option value="interval">Interval (status)</option>
+                  </select>
+                </label>
+                <template x-if="current.source.type === 'mqtt'">
+                  <div class="flex flex-1 flex-wrap gap-3">
+                    <label class="field min-w-[12rem] flex-1">Topic (+ and # wildcards)<input class="font-mono" x-model="current.source.topic" maxlength="64" @change="loadPreview()" /></label>
+                    <label class="field w-32">JSON root<input class="font-mono" x-model="current.source.root" maxlength="32" placeholder="e.g. StatusSNS" /></label>
+                    <label class="field w-32">Min. interval (s)<input type="number" min="0" max="86400" x-model.number="current.source.minInterval" /></label>
+                  </div>
+                </template>
+                <template x-if="current.source.type !== 'mqtt'">
+                  <label class="field w-32">Interval (s)<input type="number" min="30" max="86400" x-model.number="current.source.interval" /></label>
+                </template>
+              </div>
+              <p class="hint" x-show="current.source.type === 'mqtt'">
+                Paths refer to the JSON message (inside the root object if it exists, e.g. Tasmota STATUS8 answers wrap
+                the sensors in <span class="font-mono">StatusSNS</span>). Messages over
+                <span x-text="limits.maxMqttMessage"></span> bytes are ignored.
+              </p>
+              <p class="hint" x-show="current.source.type !== 'mqtt'">
+                Paths refer to the device status <span class="font-mono">{gps, power, system, lora}</span> as in
+                <span class="font-mono">/api/status</span>.
+                <span x-show="current.source.type === 'gps'">Sent only with a GPS fix outside the geofences.</span>
+              </p>
+
+              <div class="overflow-x-auto">
+                <table>
+                  <thead><tr><th>field</th><th>path</th><th>type</th><th>scale</th><th>offset</th><th>bytes</th><th></th></tr></thead>
+                  <tbody>
+                    <template x-for="(f, i) in current.fields" :key="i">
+                      <tr>
+                        <td><input class="cell w-44 font-mono" x-model="f.name" maxlength="24" /></td>
+                        <td><input class="cell w-full min-w-[12rem] font-mono" x-model="f.path" list="payload-paths" maxlength="64" /></td>
+                        <td>
+                          <select class="cell" x-model="f.type">
+                            <template x-for="t in types" :key="t"><option :value="t" x-text="t" :selected="t === f.type"></option></template>
+                          </select>
+                        </td>
+                        <td><input class="cell w-24" type="number" step="any" x-model.number="f.scale" placeholder="1" /></td>
+                        <td><input class="cell w-20" type="number" step="any" x-model.number="f.offset" placeholder="0" /></td>
+                        <td class="text-xs" x-text="typeSize(f.type)"></td>
+                        <td class="whitespace-nowrap">
+                          <button class="icon-btn" title="up" @click="moveField(i, -1)">↑</button>
+                          <button class="icon-btn" title="down" @click="moveField(i, 1)">↓</button>
+                          <button class="icon-btn text-red-600 dark:text-red-400" title="remove" @click="removeField(i)">✕</button>
+                        </td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+              <datalist id="payload-paths">
+                <template x-for="p in pathOptions()" :key="p.path"><option :value="p.path" x-text="fmt(p.value)"></option></template>
+              </datalist>
+              <div class="flex flex-wrap items-center gap-3">
+                <button class="btn-sm" @click="addField()">+ Field</button>
+                <span class="text-xs" :class="size(current) > 51 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500'"
+                      x-text="size(current) + ' bytes, ' + drText(current)"></span>
+              </div>
+              <p class="hint">
+                Integers carry round((value − offset) × scale), e.g. 21.37 °C as i16 with scale 100. The largest value of a
+                type means "no value" (null). <span class="font-mono">$time</span>, <span class="font-mono">$counter</span>,
+                <span class="font-mono">$uptime</span> are filled in by the device.
+              </p>
+            </div>
+
+            <!-- preview -->
+            <div class="card space-y-3">
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="mb-0 mr-auto">Preview</h2>
+                <button class="btn-sm" @click="loadPreview()" title="last MQTT message / current status">Current data</button>
+                <button class="btn-sm" @click="loadPreview(true)">Encode input</button>
+                <button class="btn-sm" @click="loadPreview(true, true)" :disabled="!lora.joined" title="queue this uplink now">Send</button>
+              </div>
+              <p class="text-xs text-amber-600 dark:text-amber-400" x-show="preview.error" x-text="preview.error"></p>
+              <div class="grid gap-4 md:grid-cols-2">
+              <label class="field">Input (JSON)
+                <textarea class="h-72 rounded border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs text-slate-800 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
+                          x-model="preview.input" spellcheck="false"></textarea>
+              </label>
+              <template x-if="previewRows().length">
+                <div class="space-y-2">
+                  <table>
+                    <thead><tr><th>field</th><th>value</th><th>decoded</th></tr></thead>
+                    <tbody>
+                      <template x-for="r in previewRows()" :key="r.name">
+                        <tr>
+                          <td class="font-mono text-xs" x-text="r.name"></td>
+                          <td x-text="fmt(r.input)"></td>
+                          <td x-text="fmt(r.decoded)"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                  <div class="break-all font-mono text-xs" x-text="hexBytes(preview.result.bytes)"></div>
+                  <p class="text-xs" :class="encoderCheck() === false ? 'text-red-600 dark:text-red-400' : 'text-slate-500'"
+                     x-text="preview.result.size + ' bytes' + (encoderCheck() === false ? ' – device and web encoder disagree!' : '')"></p>
+                </div>
+              </template>
+              </div>
+              <p class="hint">Encoded on the device with the definition as edited here (not yet saved).</p>
+            </div>
+          </div>
+        </template>
+
+        <div class="card space-y-3">
+          <h2>TTN uplink formatter</h2>
+          <p class="hint">
+            Decodes all saved payloads by fPort. Paste it into the TTN console (Application &gt; Payload formatters &gt;
+            Uplink &gt; Custom Javascript formatter) and update it there after every change of the definitions.
+          </p>
+          <div class="flex flex-wrap gap-2">
+            <button class="btn-sm" @click="copyFormatter()">Copy</button>
+            <button class="btn-sm" @click="downloadFormatter()">Download</button>
+            <button class="btn-sm btn-warn-sm ml-auto" @click="resetDefaults()">Reset to defaults</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= System ================= -->
+      <section x-show="tab === 'system'" class="space-y-4">
+        <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <template x-for="c in systemCards()" :key="c.label">
+            <div class="card">
+              <div class="label" x-text="c.label"></div>
+              <div class="value" x-text="c.value"></div>
+              <div class="hint" x-text="c.hint"></div>
+              <div x-show="c.pct !== undefined" class="mt-2 h-1.5 rounded bg-slate-200 dark:bg-slate-700">
+                <div class="h-1.5 rounded bg-blue-600" :style="`width: ${c.pct}%`"></div>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <template x-if="power">
+          <div class="space-y-3">
+            <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <template x-for="c in powerCards()" :key="c.label">
+                <div class="card">
+                  <div class="label" x-text="c.label"></div>
+                  <div class="value" x-text="c.value"></div>
+                  <div class="hint" x-text="c.hint"></div>
+                  <div x-show="c.pct !== undefined" class="mt-2 h-1.5 rounded bg-slate-200 dark:bg-slate-700">
+                    <div class="h-1.5 rounded" :class="c.pct < 15 ? 'bg-red-600' : 'bg-green-600'" :style="`width: ${c.pct}%`"></div>
+                  </div>
+                </div>
+              </template>
+            </div>
+            <div class="card">
+              <h2>Power rails</h2>
+              <table>
+                <thead><tr><th>rail</th><th>state</th><th>voltage</th><th>powers</th></tr></thead>
+                <tbody>
+                  <template x-for="r in power.rails" :key="r.name">
+                    <tr :class="r.enabled ? '' : 'text-slate-400'">
+                      <td class="font-mono" x-text="r.name"></td>
+                      <td x-text="r.enabled ? 'on' : 'off'"></td>
+                      <td x-text="r.enabled ? (r.voltageMv / 1000).toFixed(2) + ' V' : '–'"></td>
+                      <td x-text="r.use || ''"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </template>
+
+        <div class="card flex flex-wrap items-center gap-4">
+          <div>
+            <div class="label">Device time (UTC)</div>
+            <div class="font-mono" x-text="deviceTime ? new Date(deviceTime * 1000).toISOString().replace('T', ' ').slice(0, 19) : 'not set'"></div>
+            <div class="hint" x-text="deviceTime ? 'local: ' + localTime(deviceTime) : ''"></div>
+          </div>
+          <div>
+            <div class="label">Browser time (UTC)</div>
+            <div class="font-mono" x-text="new Date(now).toISOString().replace('T', ' ').slice(0, 19)"></div>
+          </div>
+          <button class="btn" @click="setTime()">Set device time from browser</button>
+        </div>
+
+        <div class="grid gap-4 lg:grid-cols-2">
+          <div class="card">
+            <h2>Tasks</h2>
+            <table>
+              <thead><tr><th>name</th><th>free stack (bytes)</th><th>priority</th></tr></thead>
+              <tbody>
+                <template x-for="t in tasks" :key="t.name">
+                  <tr><td x-text="t.name"></td><td x-text="t.stackFree"></td><td x-text="t.priority"></td></tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h2>Registered clients</h2>
+            <table>
+              <thead><tr><th>type</th><th>mac</th><th>ip</th><th>topic</th></tr></thead>
+              <tbody>
+                <template x-for="r in registry" :key="r.type + r.mac">
+                  <tr><td x-text="r.type"></td><td class="font-mono text-xs" x-text="r.mac"></td><td x-text="r.ip"></td><td x-text="r.topic"></td></tr>
+                </template>
+              </tbody>
+            </table>
+            <p class="hint" x-show="!registry.length">no WiFi/Tasmota clients registered</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= Settings ================= -->
+      <section x-show="tab === 'settings'" class="space-y-4">
+        <div x-show="rebootRequired" class="card flex flex-wrap items-center gap-3 border-amber-500">
+          <span>Saved. The new settings take effect after a reboot.</span>
+          <button class="btn btn-warn" @click="reboot()">Reboot now</button>
+        </div>
+
+        <div class="grid gap-4 lg:grid-cols-2">
+          <form class="card space-y-3" @submit.prevent="saveConfig('wifi')">
+            <h2>WiFi</h2>
+            <div class="flex gap-3">
+              <label class="field flex-1">Access point name<input x-model="form.wifi.apSsid" required maxlength="32" /></label>
+              <label class="field w-24">Channel<input type="number" min="1" max="11" x-model.number="form.wifi.apChannel" /></label>
+            </div>
+            <label class="field">Access point password
+              <input type="password" x-model="form.wifi.apPassword" minlength="8" maxlength="63"
+                     :placeholder="config.wifi?.apPasswordSet ? 'unchanged' : 'none (open access point)'" />
+            </label>
+            <label class="flex items-center gap-2" x-show="config.wifi?.apPasswordSet">
+              <input type="checkbox" x-model="form.wifi.apOpen" /> remove password (open access point)
+            </label>
+            <label class="field">Join network (SSID, empty = off)<input x-model="form.wifi.staSsid" maxlength="32" /></label>
+            <label class="field">Network password
+              <input type="password" x-model="form.wifi.staPassword" :placeholder="config.wifi?.staPasswordSet ? 'unchanged' : ''" />
+            </label>
+            <label class="field">Hostname (http://&lt;hostname&gt;.local)<input x-model="form.wifi.hostname" required maxlength="32" /></label>
+            <button class="btn" :disabled="busy">Save WiFi</button>
+          </form>
+
+          <form class="card space-y-3" @submit.prevent="saveConfig('lora')">
+            <h2>LoRaWAN (OTAA)</h2>
+            <p class="hint">Values as shown in the TTN console (msb). Keys are never shown; leave empty to keep them.</p>
+            <label class="field">JoinEUI (AppEUI)<input class="font-mono" x-model="form.lora.joinEui" pattern="[0-9A-Fa-f :\-]{16,23}" required /></label>
+            <label class="field">DevEUI<input class="font-mono" x-model="form.lora.devEui" pattern="[0-9A-Fa-f :\-]{16,23}" required /></label>
+            <label class="field">AppKey<input class="font-mono" type="password" x-model="form.lora.appKey" placeholder="unchanged" /></label>
+            <label class="field">LoRaWAN version
+              <select x-model="form.lora.version">
+                <option value="1.0.x">1.0.x (AppKey only)</option>
+                <option value="1.1">1.1 (AppKey + NwkKey)</option>
+              </select>
+            </label>
+            <label class="field" x-show="form.lora.version === '1.1'">NwkKey
+              <input class="font-mono" type="password" x-model="form.lora.nwkKey" :placeholder="config.lora?.nwkKeySet ? 'unchanged' : 'required for 1.1'" />
+            </label>
+            <div class="flex gap-3">
+              <label class="field flex-1">Uplink interval (s)<input type="number" min="30" max="86400" x-model.number="form.lora.uplinkInterval" /></label>
+              <label class="mt-5 flex items-center gap-2"><input type="checkbox" x-model="form.lora.adr" /> ADR</label>
+            </div>
+            <div class="flex gap-3">
+              <label class="field flex-1">Link check every N uplinks (0 = off)<input type="number" min="0" max="1000" x-model.number="form.lora.linkCheckEvery" /></label>
+              <label class="field flex-1">Rejoin after N unanswered checks<input type="number" min="1" max="20" x-model.number="form.lora.linkCheckMaxFailures" /></label>
+            </div>
+            <p class="hint text-amber-600 dark:text-amber-400">
+              Changing EUIs or keys erases the saved session and DevNonce counter. For LoRaWAN 1.0.4/1.1 devices,
+              reset the used DevNonces in the TTN console afterwards.
+            </p>
+            <button class="btn" :disabled="busy">Save LoRaWAN</button>
+          </form>
+        </div>
+
+        <div class="grid gap-4 lg:grid-cols-2">
+          <form class="card space-y-3" @submit.prevent="saveConfig('mqtt')">
+            <h2>MQTT</h2>
+            <p class="hint">
+              The device runs an MQTT broker (TCP 1883, WebSocket 8080) and publishes
+              <span class="font-mono" x-text="(form.mqtt.prefix || '…') + '/status/lora'"></span>,
+              <span class="font-mono" x-text="(form.mqtt.prefix || '…') + '/lora/uplink'"></span>, … there.
+            </p>
+            <div class="flex gap-3">
+              <label class="field flex-1">Topic prefix<input x-model="form.mqtt.prefix" required maxlength="32" /></label>
+              <label class="field w-40">Status interval (s, 0 = off)<input type="number" min="0" max="86400" x-model.number="form.mqtt.statusInterval" /></label>
+            </div>
+            <button class="btn" :disabled="busy">Save MQTT</button>
+          </form>
+
+          <form class="card space-y-3" @submit.prevent="saveConfig('auth')">
+            <h2>Authentication</h2>
+            <p class="hint">
+              Protects this web UI, the API and the MQTT broker with one user and password
+              (HTTP Digest, so the password is not sent in clear text). Takes effect immediately;
+              MQTT clients such as Tasmota nodes then need the same credentials.
+            </p>
+            <p class="text-xs" :class="config.auth?.enabled ? 'text-green-600 dark:text-green-400' : 'text-amber-600 dark:text-amber-400'"
+               x-text="config.auth?.enabled ? 'Enabled for user ' + config.auth.user : 'Disabled: anyone on the network can use the UI and the broker'"></p>
+            <label class="field">User<input x-model="form.auth.user" required maxlength="32" autocomplete="username" /></label>
+            <div class="flex gap-3">
+              <label class="field flex-1">Password
+                <input type="password" x-model="form.auth.password" minlength="8" maxlength="64" autocomplete="new-password"
+                       :placeholder="config.auth?.enabled ? 'unchanged' : 'min. 8 characters'" />
+              </label>
+              <label class="field flex-1">Repeat<input type="password" x-model="form.auth.password2" autocomplete="new-password" /></label>
+            </div>
+            <label class="flex items-center gap-2" x-show="config.auth?.enabled">
+              <input type="checkbox" x-model="form.auth.disable" /> disable authentication
+            </label>
+            <button class="btn" :disabled="busy">Save authentication</button>
+          </form>
+        </div>
+
+        <div class="card flex items-center gap-3">
+          <button class="btn btn-warn" @click="reboot()">Reboot device</button>
+          <span class="hint">Interval, ADR, MQTT and authentication apply immediately; WiFi and LoRaWAN credentials after a reboot.</span>
+        </div>
+      </section>
+    </main>
   </body>
 </html>

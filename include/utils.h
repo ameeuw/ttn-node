@@ -31,14 +31,9 @@
 #endif
 
 void displayTxSymbol(bool visible);
-void printSessionKeys(void);
-void printDownlinkInfo(void);
+void printDownlinkInfo(uint8_t fPort, const uint8_t *data, size_t length);
 void printFrameCounters(PrintTarget target = PrintTarget::All);
-void printEvent(ostime_t timestamp,
-                ev_t ev,
-                PrintTarget target = PrintTarget::All,
-                bool clearDisplayStatusRow = true);
-void printEvent(ostime_t timestamp,
+void printEvent(uint32_t timestamp,
                 const char *const message,
                 PrintTarget target = PrintTarget::All,
                 bool clearDisplayStatusRow = true,
@@ -46,16 +41,11 @@ void printEvent(ostime_t timestamp,
 void printHeader(void);
 void printChars(Print &printer, char ch, uint8_t count, bool linefeed = false);
 void printSpaces(Print &printer, uint8_t count, bool linefeed = false);
-void printHex(Print &printer, uint8_t *bytes, size_t length = 1, bool linefeed = false, char separator = 0);
+void printHex(Print &printer, const uint8_t *bytes, size_t length = 1, bool linefeed = false, char separator = 0);
 void setTxIndicatorsOn(bool on = true);
 void initDisplay();
 bool initSerial(unsigned long speed = 115200, int16_t timeoutSeconds = 0);
 
-#ifdef USE_SERIAL
-extern HardwareSerial &serial;
-#endif
+// `serial` and `display` are declared in radiolib-node.h and defined in the board file.
 
-#ifdef USE_DISPLAY
-extern U8X8_SSD1306_128X64_NONAME_HW_I2C display;
-#endif
 #endif

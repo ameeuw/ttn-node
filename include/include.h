@@ -12,13 +12,13 @@
 #include <PicoWebsocket.h>
 
 #include "esp_wifi.h"
+#include "esp_chip_info.h"
+#include "esp_netif.h"
 #include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 
-#ifdef BOARD_TBEAM
 #include <TinyGPS++.h>
-#endif // BOARD_TBEAM
 
 #include <AsyncTCP.h>
 #include <DNSServer.h>
@@ -36,8 +36,7 @@
 
 #include "TimeLib.h"
 
-#include "lmic.h"
-#include "hal/hal.h"
+#include <RadioLib.h>
 
 #ifdef USE_LED
 #include "EasyLed.h"
@@ -60,11 +59,13 @@
 #include "power.h"
 #include "gps.h"
 #include "utils.h"
-#include "lmic-node.h"
+#include "radiolib-node.h"
 #include "http-helpers.h"
-#include "power.h"
-#include "parsers.h"
-#include "lmic-helpers.h"
+#include "payloads.h"
+#include "radiolib-helpers.h"
 #include "mqtt.h"
+#include "config.h"
+#include "status.h"
+#include "web.h"
 
 #endif

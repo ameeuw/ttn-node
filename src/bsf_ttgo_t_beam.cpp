@@ -1,25 +1,12 @@
 #ifdef BOARD_TBEAM
-#include "bsf_ttgo_t_beam.h"
+#include "radiolib-node.h"
 
-// Pin mappings for LoRa tranceiver
-const lmic_pinmap lmic_pins = {
-    .nss = 18,
-    .rxtx = LMIC_UNUSED_PIN,
-    .rst = 23,
-    .dio = {
-        /*dio0*/ 26,
-        /*dio1*/ 33,
-        /*dio2*/ 32}
-#ifdef MCCI_LMIC
-    ,
-    .rxtx_rx_active = 0,
-    .rssi_cal = 10,
-    .spi_freq = 8000000 /* 8 MHz */
-#endif
-};
+// TTGO T-Beam (SX1276): NSS 18, DIO0 26, RST 23, DIO1 33
+SX1276 radioModule = new Module(18, 26, 23, 33);
+LoRaWANNode lorawanNode(&radioModule, &EU868);
 
 #ifdef USE_SERIAL
-HardwareSerial &serial = Serial;
+SerialPort_t &serial = Serial;
 #endif
 
 #ifdef USE_LED
@@ -27,32 +14,34 @@ HardwareSerial &serial = Serial;
 #endif
 
 #ifdef USE_DISPLAY
-// Create U8x8 instance for SSD1306 OLED display (no reset) using hardware I2C.
-U8X8_SSD1306_128X64_NONAME_HW_I2C display(/*rst*/ U8X8_PIN_NONE, /*scl*/ SCL, /*sda*/ SDA);
+// SSD1306 OLED (no reset) on the default I2C pins (shared with the AXP PMU).
+U8X8_SSD1306_128X64_NONAME_HW_I2C displayImpl(/*rst*/ U8X8_PIN_NONE, /*scl*/ SCL, /*sda*/ SDA);
+Display_t &display = displayImpl;
 #endif
 
 bool boardInit(InitType initType)
 {
-    // This function is used to perform board specific initializations.
-    // Required as part of standard template.
-
     // InitType::Hardware        Must be called at start of setup() before anything else.
     // InitType::PostInitSerial  Must be called after initSerial() before other initializations.
-
-    bool success = true;
     switch (initType)
     {
     case InitType::Hardware:
-        // Note: Serial port and display are not yet initialized and cannot be used use here.
-        // No actions required for this board.
+        // Radio power (LDO2/ALDO2) is switched on by setup_axp() in main.cpp.
+        SPI.begin(); // variant defaults: SCK 5, MISO 19, MOSI 27, SS 18
+        radio = &radioModule;
+        node = &lorawanNode;
         break;
 
     case InitType::PostInitSerial:
-        // Note: If enabled Serial port and display are already initialized here.
-        // No actions required for this board.
         break;
     }
-    return success;
+    return true;
 }
 
-#endif
+int16_t boardRadioBegin()
+{
+    // SX127x LoRa defaults; LoRaWANNode reconfigures frequency/SF/sync word itself.
+    return radioModule.begin(868.1, 125.0, 9, 7, RADIOLIB_SX127X_SYNC_WORD, 10, 8, 0);
+}
+
+#endif // BOARD_TBEAM

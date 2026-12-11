@@ -1,23 +1,15 @@
-
 #ifdef BOARD_TTGO
-#include "bsf_ttgo_lora32_v2.h"
+#include "radiolib-node.h"
 
-// Pin mappings for LoRa tranceiver
-const lmic_pinmap lmic_pins = {
-    .nss = 18,
-    .rxtx = LMIC_UNUSED_PIN,
-    .rst = LMIC_UNUSED_PIN,
-    .dio = {/*dio0*/ 26, /*dio1*/ 33, /*dio2*/ LMIC_UNUSED_PIN}
-#ifdef MCCI_LMIC
-    ,
-    .rxtx_rx_active = 0,
-    .rssi_cal = 10,
-    .spi_freq = 8000000 /* 8 MHz */
-#endif
-};
+// TTGO LoRa32 v2.x (SX1276): NSS 18, DIO0 26, DIO1 33, RST 23.
+// v2.1 (T3 v1.6, ESP32-PICO-D4): RST and DIO1 are wired on the PCB.
+// v2.0: RST is not connected (driving GPIO23 is harmless) and DIO1 must be hand-wired to
+// GPIO33 (see bsf_ttgo_lora32_v2.h).
+SX1276 radioModule = new Module(18, 26, 23, 33);
+LoRaWANNode lorawanNode(&radioModule, &EU868);
 
 #ifdef USE_SERIAL
-HardwareSerial &serial = Serial;
+SerialPort_t &serial = Serial;
 #endif
 
 #ifdef USE_LED
@@ -25,31 +17,30 @@ EasyLed led(LED_BUILTIN, EasyLed::ActiveLevel::Low);
 #endif
 
 #ifdef USE_DISPLAY
-// Create U8x8 instance for SSD1306 OLED display (no reset) using hardware I2C.
-U8X8_SSD1306_128X64_NONAME_HW_I2C display(/*rst*/ U8X8_PIN_NONE, /*scl*/ SCL, /*sda*/ SDA);
+// SSD1306 OLED (no reset) using hardware I2C.
+U8X8_SSD1306_128X64_NONAME_HW_I2C displayImpl(/*rst*/ U8X8_PIN_NONE, /*scl*/ SCL, /*sda*/ SDA);
+Display_t &display = displayImpl;
 #endif
 
 bool boardInit(InitType initType)
 {
-    // This function is used to perform board specific initializations.
-    // Required as part of standard template.
-
-    // InitType::Hardware        Must be called at start of setup() before anything else.
-    // InitType::PostInitSerial  Must be called after initSerial() before other initializations.
-
-    bool success = true;
     switch (initType)
     {
     case InitType::Hardware:
-        // Note: Serial port and display are not yet initialized and cannot be used use here.
-        // No actions required for this board.
+        SPI.begin(); // variant defaults: SCK 5, MISO 19, MOSI 27, SS 18
+        radio = &radioModule;
+        node = &lorawanNode;
         break;
 
     case InitType::PostInitSerial:
-        // Note: If enabled Serial port and display are already initialized here.
-        // No actions required for this board.
         break;
     }
-    return success;
+    return true;
 }
-#endif
+
+int16_t boardRadioBegin()
+{
+    return radioModule.begin(868.1, 125.0, 9, 7, RADIOLIB_SX127X_SYNC_WORD, 10, 8, 0);
+}
+
+#endif // BOARD_TTGO

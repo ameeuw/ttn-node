@@ -3,26 +3,48 @@
 
 #include "include.h"
 
-template <typename T>
-extern void handlePayloadAndQueueUplink(const char *payload);
-void getStatusJson(DynamicJsonDocument &doc);
-void getLoraStatusJson(DynamicJsonDocument &doc);
-void getTaskStatusJson(DynamicJsonDocument &doc);
-void getSystemStatusJson(DynamicJsonDocument &doc);
-void getRegistryStatusJson(DynamicJsonDocument &doc);
+// MQTT broker on the device (TCP 1883, WebSocket 8080). With authentication enabled
+// (Settings), clients must log in with the same user/password as the web UI.
+//
+// Published by the device (<prefix> = Settings > MQTT, default "ludwig"):
+//   <prefix>/status/lora|gps|power|payloads|system|tasks|registry   same as GET /api/status/...
+//   <prefix>/lora/event                          {uptimeMs, time, event, state}
+//   <prefix>/lora/uplink, <prefix>/lora/downlink {fPort, bytes[], uptimeMs, time}
+//   cmnd/<tasmota-topic>/time                    UTC epoch to registered Tasmota nodes
+// Subscribed: everything ("#", messages up to PAYLOAD_MAX_INPUT bytes)
+//   tasmota/discovery/+/config    Tasmota registry
+//   any other topic               payload definitions with an mqtt source (payloads.h)
+
+class NodeMqttServer : public PicoMQTT::Server
+{
+public:
+    using PicoMQTT::Server::Server;
+
+protected:
+    PicoMQTT::ConnectReturnCode auth(const char *client_id, const char *username, const char *password) override;
+    // PicoMQTT keeps no retained messages: publish the status right away so that a new
+    // client (e.g. the web UI's MQTT explorer) sees something without waiting.
+    void on_connected(const char *client_id) override;
+};
+// Set by on_connected, handled by the status task.
+extern volatile bool statusRequested;
+extern NodeMqttServer mqtt;
 
 extern CircularBuffer lastUplinks;
 extern CircularBuffer lastDownlinks;
 
 extern TaskHandle_t MqttTask;
-extern TaskHandle_t LmicTask;
+// Publish to "<prefix>/<subtopic>".
+void mqttPublish(const char *subtopic, const String &message);
 void publishStatusMessage();
+void publishLinkMessage(const char *subtopic, const linkMessage *msg, time_t time);
 
 void mqttTask(void *);
+// clientRegistry (http-helpers.cpp) and tasmotaRegistry are guarded by registryLock.
 extern std::map<String, tasmotaNode> tasmotaRegistry;
+extern SemaphoreHandle_t registryLock;
 
 void initMqtt();
-void handleMqttUplink(const char *topic, const char *payload);
 void updateNodeTime();
 
 #endif
