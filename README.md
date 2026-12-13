@@ -176,10 +176,39 @@ the password is stored unencrypted in the device's flash.
 - Rx windows get 60 ms extra padding (`LORAWAN_SCAN_GUARD_A`): downlinks via the TTN gateway
   used for testing arrive ~28 ms after the nominal time, and RadioLib 8 keeps SF7–SF9 windows
   open for only ~6 symbols.
+- Failed uplinks are retried when the error is temporary, see [Uplink retries](#uplink-retries).
 - Workarounds for RadioLib 8.0.0 (`include/radiolib-node.h`): SX127x boards also wake on DIO1
   (RxTimeout), otherwise an empty Rx1 window at SF10–12 overlaps Rx2; the session is saved again
   after a join (fixed upstream after 8.0.0, #1960), otherwise a reboot before the first uplink
   forces a new join.
+
+### Uplink retries
+
+An uplink that fails for a temporary reason is kept and sent again later
+(`include/uplink-retry.h`):
+
+| Error (RadioLib) | |
+|---|---|
+| duty cycle (`UPLINK_UNAVAILABLE`), no free channel (`NO_CHANNEL_AVAILABLE`), TX timeout, radio busy (`SPI_CMD_TIMEOUT`/`FAILED`), rejoin requested while the uplink waited | retried |
+| payload too long or invalid fPort for the data rate, not joined, dwell time | dropped |
+| any error after the transmission (Rx windows, MIC, downlink) | not retried: the uplink went out |
+
+- Up to 3 retries (`LORAWAN_UPLINK_RETRIES`, 0 = off), the first after 30 s, then doubled up to
+  600 s (`LORAWAN_UPLINK_RETRY_BACKOFF_SECONDS`, `…_MAX_BACKOFF_SECONDS`), never before the
+  duty cycle allows; given up 15 min after the first failure (`…_MAX_AGE_SECONDS`), so a
+  retry also survives a rejoin.
+- 4 slots, one per fPort (`LORAWAN_UPLINK_RETRY_SLOTS`, ~230 bytes each): newest wins, a newer
+  message of the same payload (or a manual uplink on that fPort) replaces the waiting one; with
+  all slots in use the oldest is dropped.
+- Retries take turns with the other uplinks (manual uplinks, then due retries, then pending
+  payloads) and are paced like them: one uplink per uplink interval, so retries add no airtime
+  beyond the fair-use budget.
+- `GET /api/status/lora` → `retry: {maxRetries, maxAgeS, pending, queued, retried, succeeded,
+  superseded, dropped}` (counters since boot); events `uplink_retry` (state = retry number) and
+  `uplink_dropped`.
+
+Unit tests of the retry logic on the host: `pio test -e native` (`test/test_uplink_retry`; the
+`native` env only runs tests, `pio run -e native` has nothing to build).
 
 ## Uplink payloads
 
@@ -215,7 +244,8 @@ battery (17, off), system and link (18, off), and the Tasmota nodes TRACER (12),
 CO2 (14) and COOLBOX (16).
 
 Pending payloads are sent one per uplink interval (Settings > LoRaWAN), the longest waiting
-first; uplinks queued by hand (web UI, API) go first.
+first; uplinks queued by hand (web UI, API) go first. A failed uplink is retried on temporary
+errors ([Uplink retries](#uplink-retries)).
 
 The codec (`payload-formatters/src/codec.js`) decodes uplinks in the web UI and generates the
 TTN uplink formatter (web UI > Payloads > TTN formatter; paste it into the TTN console after
@@ -226,19 +256,19 @@ every change). Tests: `cd payload-formatters && npm test`. The firmware encoder
 
 | Task | Job |
 |---|---|
-| RadioLib | join, uplink queue → `sendReceive`, downlinks → downlink queue, link check |
+| RadioLib | join, uplink queue → `sendReceive`, retries, downlinks → downlink queue, link check |
 | Handle Downlink | downlinks → MQTT, commands on fPort 100 (`0xC1` + epoch = set time) |
 | MQTT | PicoMQTT broker loop |
 | GPS | NMEA parsing, clock sync |
 | Status | WiFi client registry, MQTT status, Tasmota time sync, due gps/interval payloads |
 
 `uplinkQueue` (manual uplinks) / `downlinkQueue` carry `linkMessage *`; the consumer frees
-them. When `uplinkQueue` is empty the RadioLib task takes the next pending payload
-(`payloadsTakeUplink`).
+them. When `uplinkQueue` is empty the RadioLib task sends a due retry, else takes the next
+pending payload (`payloadsTakeUplink`).
 
 ## Open todos
 
-- [ ] Retry failed uplinks on temporary errors (they are dropped today).
+- [x] Retry failed uplinks on temporary errors (see [Uplink retries](#uplink-retries)).
 - [ ] Poll registered Tasmota nodes with `STATUS 8` on a schedule instead of relying on
       rules/teleperiod on each node.
 - [ ] Suggest payload definitions from messages seen on the broker (sensor detection).
