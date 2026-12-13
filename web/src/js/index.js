@@ -3,23 +3,10 @@ import Alpine from "alpinejs";
 import { decode as decodePayload } from "../../../payload-formatters/src/codec";
 import { mqttExplorer } from "./mqtt-explorer";
 import { payloadEditor } from "./payloads";
+import { api, post } from "./api";
 
 window.mqttExplorer = mqttExplorer;
 window.payloadEditor = payloadEditor;
-
-// During `npm start` the dev server proxies the API to the board (see webpack.config.js).
-const api = (path, options) =>
-  fetch(path, options).then(async (res) => {
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || `${res.status} ${res.statusText}`);
-    return body;
-  });
-const post = (path, body) =>
-  api(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
 
 // GPS map zoom
 const DETAIL_ZOOM = 3; // 1:10m outlines, lakes, rivers, towns from this zoom (~1500 km across)
@@ -96,6 +83,9 @@ window.app = () => ({
   busy: false,
   now: Date.now(),
   toast: { text: "", error: false },
+  // GET /api/session: {authEnabled, authenticated, access, setup, user, apSsid}; access = API usable
+  session: { checked: false, access: true },
+  login: { user: "", password: "", error: "" },
 
   lora: {},
   uptimeMs: 0, // device millis() at the last status response, for "x ago"
@@ -128,13 +118,18 @@ window.app = () => ({
     });
     this.$watch("dark", (v) => localStorage.setItem("dark", v));
     window.addEventListener("resize", () => this.mapResize++);
-    this.loadConfig();
-    this.refresh();
+    window.addEventListener("auth-required", () => this.checkSession());
+    this.checkSession().then(() => {
+      if (!this.session.access) return;
+      this.loadConfig();
+      this.refresh();
+    });
     setInterval(() => this.refresh(), 5000);
     setInterval(() => (this.now = Date.now()), 1000);
   },
 
   async refresh() {
+    if (!this.session.access) return; // login or setup screen is shown
     try {
       if (this.tab === "system") {
         const s = await api("/api/status");
@@ -193,6 +188,35 @@ window.app = () => ({
     }
   },
 
+  // ---- login (session cookie, see web.h) ----
+  async checkSession() {
+    try {
+      this.session = { checked: true, ...(await api("/api/session")) };
+      if (!this.login.user) this.login.user = this.session.user || "admin";
+    } catch (e) {
+      this.session = { checked: true, access: true }; // offline: keep the UI, refresh() shows "offline"
+    }
+  },
+  async doLogin() {
+    this.busy = true;
+    this.login.error = "";
+    try {
+      await post("/api/login", { user: this.login.user, password: this.login.password });
+      this.login.password = "";
+      await this.checkSession();
+      await this.loadConfig();
+      this.refresh();
+    } catch (e) {
+      this.login.error = e.message;
+    } finally {
+      this.busy = false;
+    }
+  },
+  async logout() {
+    await post("/api/logout").catch(() => {});
+    await this.checkSession();
+  },
+
   // ---- actions ----
   async run(fn, okText) {
     this.busy = true;
@@ -238,6 +262,7 @@ window.app = () => ({
     const res = await this.run(() => post("/api/config", body), "Saved");
     if (res?.ok) {
       this.rebootRequired = this.rebootRequired || res.rebootRequired;
+      if (section === "auth") await this.checkSession(); // a new password logs this browser in
       await this.loadConfig();
     }
   },

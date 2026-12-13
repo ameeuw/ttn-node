@@ -44,6 +44,7 @@
             x-text="lora.joined ? 'joined' : 'not joined'"
           ></span>
           <span class="text-xs" :class="online ? 'text-slate-500' : 'text-red-500'" x-text="online ? 'live' : 'offline'"></span>
+          <button class="text-xs text-slate-500 hover:underline" x-show="session.authEnabled && session.authenticated" @click="logout()">log out</button>
           <button class="text-xs text-slate-500 hover:underline" @click="dark = !dark" x-text="dark ? 'light' : 'dark'"></button>
         </div>
       </div>
@@ -57,6 +58,27 @@
       :class="toast.error ? 'bg-red-600 text-white' : 'bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900'"
       x-text="toast.text"
     ></div>
+
+    <!-- Login / setup (GET /api/session) -->
+    <div x-show="session.checked && !session.access" class="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/60 p-4">
+      <form x-show="session.authEnabled" class="card w-full max-w-sm space-y-3" @submit.prevent="doLogin()">
+        <h2>Log in</h2>
+        <label class="field">User<input x-model="login.user" required maxlength="32" autocomplete="username" /></label>
+        <label class="field">Password<input type="password" x-model="login.password" required maxlength="64" autocomplete="current-password" /></label>
+        <p class="text-xs text-red-600 dark:text-red-400" x-show="login.error" x-text="login.error"></p>
+        <button class="btn" :disabled="busy">Log in</button>
+      </form>
+      <div x-show="!session.authEnabled" class="card w-full max-w-md space-y-2">
+        <h2>Setup required</h2>
+        <p>
+          No admin password is set yet, so this device only accepts the web UI from its own access point
+          <span class="font-mono" x-text="session.apSsid"></span>. Connect to it (the WiFi password is shown on the
+          device's display and serial console), open <span class="font-mono">http://192.168.4.1/</span> and set a
+          password under Settings &gt; Authentication.
+        </p>
+        <button class="btn" @click="checkSession()">Check again</button>
+      </div>
+    </div>
 
     <main class="mx-auto max-w-6xl space-y-4 p-4">
       <!-- ================= LoRaWAN ================= -->
@@ -212,7 +234,8 @@
             <span x-text="state"></span>
             <span class="text-red-500" x-text="error"></span>
           </div>
-          <p class="hint w-full" x-show="config.auth?.enabled">Authentication is on: the broker needs the same user and password as this web UI (kept only for this browser session).</p>
+          <p class="hint w-full" x-show="config.auth?.enabled">The broker needs the same user and password as this web UI (kept only for this browser session).</p>
+          <p class="hint w-full text-amber-600 dark:text-amber-400" x-show="config.auth && !config.auth.enabled">The broker accepts no clients until a password is set (Settings &gt; Authentication).</p>
         </form>
 
         <div class="grid gap-4 lg:grid-cols-5">
@@ -563,6 +586,9 @@
               <input type="password" x-model="form.wifi.apPassword" minlength="8" maxlength="63"
                      :placeholder="config.wifi?.apPasswordSet ? 'unchanged' : 'none (open access point)'" />
             </label>
+            <p class="hint" x-show="config.wifi?.apPasswordGenerated">
+              The access point uses a password generated on first boot; the device shows it on its display and serial console at boot.
+            </p>
             <label class="flex items-center gap-2" x-show="config.wifi?.apPasswordSet">
               <input type="checkbox" x-model="form.wifi.apOpen" /> remove password (open access point)
             </label>
@@ -623,12 +649,13 @@
           <form class="card space-y-3" @submit.prevent="saveConfig('auth')">
             <h2>Authentication</h2>
             <p class="hint">
-              Protects this web UI, the API and the MQTT broker with one user and password
-              (HTTP Digest, so the password is not sent in clear text). Takes effect immediately;
-              MQTT clients such as Tasmota nodes then need the same credentials.
+              One user and password for this web UI, the API and the MQTT broker. The device stores only a salted
+              hash (PBKDF2-HMAC-SHA256). The browser logs in once and then uses a session cookie; scripts use HTTP Basic
+              (<span class="font-mono">curl -u user:password</span>). Plain HTTP: the password crosses the network
+              unencrypted at login, so use a WPA2 network. MQTT clients such as Tasmota nodes need the same credentials.
             </p>
             <p class="text-xs" :class="config.auth?.enabled ? 'text-green-600 dark:text-green-400' : 'text-amber-600 dark:text-amber-400'"
-               x-text="config.auth?.enabled ? 'Enabled for user ' + config.auth.user : 'Disabled: anyone on the network can use the UI and the broker'"></p>
+               x-text="config.auth?.enabled ? 'Enabled for user ' + config.auth.user : 'Setup mode: no password set. Only clients on the access point can use the UI and API; the MQTT broker accepts no clients.'"></p>
             <label class="field">User<input x-model="form.auth.user" required maxlength="32" autocomplete="username" /></label>
             <div class="flex gap-3">
               <label class="field flex-1">Password
@@ -638,7 +665,7 @@
               <label class="field flex-1">Repeat<input type="password" x-model="form.auth.password2" autocomplete="new-password" /></label>
             </div>
             <label class="flex items-center gap-2" x-show="config.auth?.enabled">
-              <input type="checkbox" x-model="form.auth.disable" /> disable authentication
+              <input type="checkbox" x-model="form.auth.disable" /> remove password (back to setup mode: access point only)
             </label>
             <button class="btn" :disabled="busy">Save authentication</button>
           </form>
