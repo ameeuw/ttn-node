@@ -139,25 +139,13 @@ static void initWiFi()
 
   const char *apPassword = nodeConfig.apPassword.length() ? nodeConfig.apPassword.c_str() : NULL;
   if (!apPassword)
-    Serial.println(F("WARNING: access point is open (chosen in Settings > WiFi)"));
+    Serial.println(F("WARNING: access point is open (no password configured)"));
   // Channels 1-11 only: ESP-IDF 5's default "world" country code rejects 12/13 (softAP()
   // then fails). In AP+STA mode the AP follows the station's channel.
   WiFi.softAP(nodeConfig.apSsid.c_str(), apPassword, nodeConfig.apChannel, false, 10);
   Serial.printf("WiFi AP '%s' at %s\n", nodeConfig.apSsid.c_str(), WiFi.softAPIP().toString().c_str());
-  if (apPassword && nodeConfig.apPasswordGenerated)
-  {
-    // Generated on first boot (loadConfig()): the way in for a new board, together with setup
-    // mode below. Shown until it is changed in Settings > WiFi; the STA IP replaces it on the display.
-    Serial.printf("WiFi AP password: %s\n", apPassword);
-#ifdef USE_DISPLAY
-    display.clearLine(ROW_3);
-    display.setCursor(COL_0, ROW_3);
-    display.print(F("AP:"));
-    display.print(apPassword);
-#endif
-  }
   if (!authEnabled())
-    Serial.println(F("Setup mode: no admin password set. Web UI/API only via the access point, MQTT broker closed."));
+    Serial.println(F("WARNING: no admin password set: web UI and API are open (Settings > Authentication)"));
 
   if (sta)
   {

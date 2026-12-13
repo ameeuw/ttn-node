@@ -17,7 +17,7 @@ SemaphoreHandle_t configLock = xSemaphoreCreateMutex();
 #define WIFI_AP_SSID "LUDWIG"
 #endif
 #ifndef WIFI_PASSWORD
-#define WIFI_PASSWORD "" // none: a random one is generated on first boot (loadConfig())
+#define WIFI_PASSWORD "" // open access point
 #endif
 #ifndef WIFI_STA_SSID
 #define WIFI_STA_SSID ""
@@ -41,7 +41,10 @@ SemaphoreHandle_t configLock = xSemaphoreCreateMutex();
 #define AUTH_USER "admin"
 #endif
 #ifndef AUTH_PASSWORD
-#define AUTH_PASSWORD "" // none: setup mode until one is set in the web UI (hashed on first boot otherwise)
+#define AUTH_PASSWORD "" // none: web UI/API open until one is set (hashed on first boot otherwise)
+#endif
+#ifndef MQTT_AUTH
+#define MQTT_AUTH false // broker open; true: clients need the admin user/password
 #endif
 // PBKDF2 iterations for new password hashes. 0 = measure this chip once and pick a count that
 // takes ~AUTH_PBKDF2_TARGET_MS per login (logged on the serial console).
@@ -117,18 +120,6 @@ static bool parseHex(const char *in, uint8_t *out, size_t n)
 
 // ---- secrets ----
 
-// esp_fill_random() is a true RNG only while WiFi/BT run (or the bootloader entropy source is
-// enabled, see loadConfig()).
-static String randomPassword(size_t len)
-{
-    // no 0/o, 1/l/i: easy to read off a display and to type on a phone
-    static const char alphabet[] = "abcdefghjkmnpqrstuvwxyz23456789";
-    String s;
-    for (size_t i = 0; i < len; i++)
-        s += alphabet[esp_random() % (sizeof(alphabet) - 1)];
-    return s;
-}
-
 static uint32_t pbkdf2Iterations()
 {
     static uint32_t iterations = AUTH_PBKDF2_ITERATIONS;
@@ -195,7 +186,7 @@ void loadConfig()
     nodeConfig.statusIntervalS = MQTT_STATUS_INTERVAL_SECONDS;
     nodeConfig.authUser = AUTH_USER;
     nodeConfig.authHash = "";
-    nodeConfig.apPasswordGenerated = false;
+    nodeConfig.mqttAuth = MQTT_AUTH;
     nodeConfig.joinEui = LORAWAN_JOIN_EUI;
     nodeConfig.devEui = LORAWAN_DEV_EUI;
     const uint8_t appKey[16] = {LORAWAN_APP_KEY};
@@ -217,6 +208,8 @@ void loadConfig()
         return;
     if (p.isKey("ap_ssid"))
         nodeConfig.apSsid = p.getString("ap_ssid");
+    if (p.isKey("ap_pw"))
+        nodeConfig.apPassword = p.getString("ap_pw");
     if (p.isKey("sta_ssid"))
         nodeConfig.staSsid = p.getString("sta_ssid");
     if (p.isKey("sta_pw"))
@@ -251,40 +244,24 @@ void loadConfig()
         nodeConfig.statusIntervalS = p.getULong("status_int");
     if (p.isKey("auth_user"))
         nodeConfig.authUser = p.getString("auth_user");
+    if (p.isKey("mqtt_auth"))
+        nodeConfig.mqttAuth = p.getBool("mqtt_auth");
 
-    // First-boot secrets below are generated before WiFi starts: use the bootloader's entropy
-    // source meanwhile (ESP-IDF bootloader_random.h; must be off again before WiFi/ADC use).
+    // A first-boot hash below needs a random salt before WiFi starts (esp_fill_random() is a true
+    // RNG only with WiFi/BT on): use the bootloader's entropy source meanwhile (ESP-IDF
+    // bootloader_random.h; must be off again before WiFi/ADC use).
     bootloader_random_enable();
-
-    // Access point password: open only if chosen in Settings ("ap_open"). Otherwise the saved
-    // password, WIFI_PASSWORD, or one generated now. Earlier firmware saved "" for an open AP
-    // (the old default) without "ap_open": those boards get a generated password too.
-    String apPw = p.isKey("ap_pw") ? p.getString("ap_pw") : String();
-    if (p.isKey("ap_open") && p.getBool("ap_open"))
-        nodeConfig.apPassword = "";
-    else if (apPw.length())
-    {
-        nodeConfig.apPassword = apPw;
-        nodeConfig.apPasswordGenerated = p.isKey("ap_gen") && p.getBool("ap_gen");
-    }
-    else if (nodeConfig.apPassword.length() == 0) // no WIFI_PASSWORD either
-    {
-        nodeConfig.apPassword = randomPassword(12);
-        nodeConfig.apPasswordGenerated = true;
-        p.putString("ap_pw", nodeConfig.apPassword);
-        p.putBool("ap_gen", true);
-    }
 
     // Admin password: only the PBKDF2 record is stored ("auth_hash"). Without one, the plaintext
     // "auth_pw" of earlier firmware is migrated, else AUTH_PASSWORD (build flag/keyfile) is hashed.
-    // An empty "auth_hash" means the password was removed in Settings: setup mode.
+    // An empty "auth_hash" means the password was removed in Settings: open access.
     if (p.isKey("auth_hash"))
     {
         String record = p.getString("auth_hash");
         if (record.length() == 0 || authHashValid(record.c_str()))
             nodeConfig.authHash = record;
         else
-            Serial.println(F("auth: stored password hash is invalid, setup mode"));
+            Serial.println(F("auth: stored password hash is invalid, ignored (no password)"));
     }
     else
     {
@@ -312,7 +289,6 @@ void configToJson(JsonObject out)
     JsonObject wifi = out.createNestedObject("wifi");
     wifi["apSsid"] = nodeConfig.apSsid;
     wifi["apPasswordSet"] = nodeConfig.apPassword.length() > 0;
-    wifi["apPasswordGenerated"] = nodeConfig.apPasswordGenerated;
     wifi["staSsid"] = nodeConfig.staSsid;
     wifi["staPasswordSet"] = nodeConfig.staPassword.length() > 0;
     wifi["hostname"] = nodeConfig.hostname;
@@ -332,6 +308,7 @@ void configToJson(JsonObject out)
     JsonObject mqtt = out.createNestedObject("mqtt");
     mqtt["prefix"] = nodeConfig.mqttPrefix;
     mqtt["statusInterval"] = nodeConfig.statusIntervalS;
+    mqtt["auth"] = nodeConfig.mqttAuth && nodeConfig.authHash.length() > 0;
 
     JsonObject auth = out.createNestedObject("auth");
     auth["enabled"] = nodeConfig.authHash.length() > 0; // never the hash itself
@@ -342,6 +319,14 @@ bool authEnabled()
 {
     xSemaphoreTake(configLock, portMAX_DELAY);
     bool on = nodeConfig.authHash.length() > 0;
+    xSemaphoreGive(configLock);
+    return on;
+}
+
+bool mqttAuthRequired()
+{
+    xSemaphoreTake(configLock, portMAX_DELAY);
+    bool on = nodeConfig.mqttAuth && nodeConfig.authHash.length() > 0;
     xSemaphoreGive(configLock);
     return on;
 }
@@ -411,13 +396,11 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
                 return error = "apPassword: 8-63 characters", false;
             wifiChanged = true;
             next.apPassword = v;
-            next.apPasswordGenerated = false;
         }
         if (wifi["apOpen"] == true)
         {
             wifiChanged |= next.apPassword.length() > 0;
             next.apPassword = "";
-            next.apPasswordGenerated = false;
         }
         if (wifi.containsKey("staSsid"))
         {
@@ -488,8 +471,15 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
                 return error = "auth.password: hashing failed", false;
         }
         if (auth["disable"] == true)
-            next.authHash = ""; // back to setup mode
+            next.authHash = ""; // open access again
     }
+    // MQTT login uses the admin user/password, so it needs one (removing it opens the broker).
+    if (mqtt["auth"] == true && next.authHash.length() == 0)
+        return error = "mqtt.auth: set an admin password first", false;
+    if (mqtt.containsKey("auth"))
+        next.mqttAuth = mqtt["auth"] | false;
+    if (next.authHash.length() == 0)
+        next.mqttAuth = false;
 
     JsonObjectConst lora = in["lora"];
     if (!lora.isNull())
@@ -565,8 +555,6 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
         return error = "NVS not available", false;
     p.putString("ap_ssid", next.apSsid);
     p.putString("ap_pw", next.apPassword);
-    p.putBool("ap_open", next.apPassword.length() == 0); // see loadConfig()
-    p.putBool("ap_gen", next.apPasswordGenerated);
     p.putString("sta_ssid", next.staSsid);
     p.putString("sta_pw", next.staPassword);
     p.putString("host", next.hostname);
@@ -585,6 +573,7 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
     p.putUChar("ap_chan", next.apChannel);
     p.putString("mqtt_pfx", next.mqttPrefix);
     p.putULong("status_int", next.statusIntervalS);
+    p.putBool("mqtt_auth", next.mqttAuth);
     p.putString("auth_user", next.authUser);
     p.putString("auth_hash", next.authHash);
     p.end();

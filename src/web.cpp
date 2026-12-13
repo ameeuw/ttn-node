@@ -31,8 +31,7 @@ static void sendError(AsyncWebServerRequest *request, int code, const String &me
 }
 
 // ---- authentication ----
-// No admin password (setup mode): the API only answers clients on the access point.
-// With a password: a session cookie from POST /api/login (web UI), or HTTP Basic on every
+// No admin password: everything is open (the UI shows a warning). With a password: a session cookie from POST /api/login (web UI), or HTTP Basic on every
 // request (scripts: curl -u user:password). No WWW-Authenticate header on 401, so browsers
 // show the UI's login form instead of their own dialog. Static UI files are public.
 // Sessions live in RAM (gone after a reboot) and are only touched from the async_tcp task.
@@ -46,11 +45,6 @@ struct Session
     bool used;
 };
 static Session sessions[SESSION_SLOTS];
-
-static bool fromAccessPoint(AsyncWebServerRequest *request)
-{
-    return request->client()->localIP() == WiFi.softAPIP();
-}
 
 static bool parseHexToken(const char *in, uint8_t *out, size_t n)
 {
@@ -151,17 +145,7 @@ static bool authenticated(AsyncWebServerRequest *request)
 // no URL spelling can reach a handler without it).
 static AsyncMiddlewareFunction apiAuth([](AsyncWebServerRequest *request, ArMiddlewareNext next)
                                        {
-                                           if (!authEnabled())
-                                           {
-                                               if (fromAccessPoint(request))
-                                                   return next();
-                                               DynamicJsonDocument doc(256);
-                                               doc["ok"] = false;
-                                               doc["setup"] = true;
-                                               doc["error"] = "setup mode: set an admin password from the access point first";
-                                               return sendJson(request, doc, 403);
-                                           }
-                                           if (authenticated(request))
+                                           if (!authEnabled() || authenticated(request))
                                                return next();
                                            sendError(request, 401, "login required");
                                        });
@@ -215,17 +199,13 @@ void initWeb()
                   bool loggedIn = enabled && authenticated(request);
                   doc["authEnabled"] = enabled;
                   doc["authenticated"] = loggedIn;
-                  doc["setup"] = !enabled;
-                  doc["access"] = loggedIn || (!enabled && fromAccessPoint(request));
-                  xSemaphoreTake(configLock, portMAX_DELAY);
-                  doc["apSsid"] = nodeConfig.apSsid; // broadcast anyway; for the setup hint
-                  xSemaphoreGive(configLock);
+                  doc["access"] = loggedIn || !enabled;
                   sendJson(request, doc);
               });
     postJson("/api/login", [](AsyncWebServerRequest *request, JsonVariant &json)
              {
                  if (!authEnabled())
-                     return sendError(request, 409, "no password set (setup mode)");
+                     return sendError(request, 409, "no admin password set");
                  if (!checkCredentials(json["user"] | "", json["password"] | ""))
                  {
                      Serial.printf("web: login failed from %s\n", request->client()->remoteIP().toString().c_str());

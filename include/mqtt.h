@@ -3,8 +3,8 @@
 
 #include "include.h"
 
-// MQTT broker on the device (TCP 1883, WebSocket 8080). Clients log in with the same
-// user/password as the web UI; without an admin password (setup mode) it accepts no clients.
+// MQTT broker on the device (TCP 1883, WebSocket 8080). Open by default; with Settings > MQTT >
+// "require login" (needs an admin password) clients log in with the web UI's user/password.
 //
 // Published by the device (<prefix> = Settings > MQTT, default "ludwig"):
 //   <prefix>/status/lora|gps|power|payloads|system|tasks|registry   same as GET /api/status/...

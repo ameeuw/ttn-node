@@ -42,8 +42,7 @@
 // in the web UI (Settings); values saved there are stored in flash and take precedence.
 // -----------------------------------------------------------------------------
 
-// Password of the device's own access point (min. 8 characters). Without it a random one is
-// generated on first boot and shown on the display and the serial console.
+// Password of the device's own access point (min. 8 characters). Without it the AP is open.
 // #define WIFI_PASSWORD "<password>"
 
 // Optional: AP name (default "LUDWIG", or per board via build flag in platformio.ini).
@@ -55,11 +54,12 @@
 // #define WIFI_STA_PASSWORD "<password>"
 // #define WIFI_HOSTNAME "<hostname>"
 
-// Admin password for the web UI/API and the MQTT broker (min. 8 characters). Without it the
-// device starts in setup mode (UI/API only via the access point, MQTT closed) until one is set
-// in the web UI. Hashed into flash on the first boot; ignored once a password is stored there.
+// Admin password for the web UI/API (min. 8 characters). Without it the UI/API are open until
+// one is set in the web UI. Hashed into flash on the first boot; ignored once a password is
+// stored there. MQTT_AUTH true: the MQTT broker also requires this user/password.
 // #define AUTH_USER "admin"
 // #define AUTH_PASSWORD "<password>"
+// #define MQTT_AUTH true
 
 // -----------------------------------------------------------------------------
 // OTAA (default)

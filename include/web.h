@@ -4,11 +4,10 @@
 #include "include.h"
 
 // HTTP server (port 80): web UI from LittleFS (gzip) and the REST API under /api.
-// Authentication (web.cpp): the UI files are public, /api is protected. Without an admin
-// password (setup mode) the API only answers clients on the access point (403 {setup: true}
-// otherwise). With one: session cookie from /api/login, or HTTP Basic per request; 401 otherwise.
+// Authentication (web.cpp): without an admin password everything is open. With one, the UI
+// files stay public and /api needs a session cookie from /api/login or HTTP Basic (401 otherwise).
 //
-//   GET  /api/session                     {authEnabled, authenticated, access, setup, apSsid}  (public)
+//   GET  /api/session                     {authEnabled, authenticated, access}  (public)
 //   POST /api/login         {user, password}  -> session cookie (public)
 //   POST /api/logout                      (public)
 //   GET  /api/status                      {time, uptimeMs, lora, system, tasks, registry}

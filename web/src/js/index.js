@@ -83,7 +83,7 @@ window.app = () => ({
   busy: false,
   now: Date.now(),
   toast: { text: "", error: false },
-  // GET /api/session: {authEnabled, authenticated, access, setup, user, apSsid}; access = API usable
+  // GET /api/session: {authEnabled, authenticated, access}; access = API usable
   session: { checked: false, access: true },
   login: { user: "", password: "", error: "" },
 
@@ -129,7 +129,7 @@ window.app = () => ({
   },
 
   async refresh() {
-    if (!this.session.access) return; // login or setup screen is shown
+    if (!this.session.access) return; // login form is shown
     try {
       if (this.tab === "system") {
         const s = await api("/api/status");
@@ -180,7 +180,7 @@ window.app = () => ({
       this.form = {
         wifi: { apSsid: c.wifi.apSsid, apPassword: "", apOpen: false, apChannel: c.wifi.apChannel, staSsid: c.wifi.staSsid, staPassword: "", hostname: c.wifi.hostname },
         lora: { joinEui: c.lora.joinEui, devEui: c.lora.devEui, appKey: "", nwkKey: "", version: c.lora.version, uplinkInterval: c.lora.uplinkInterval, adr: c.lora.adr, linkCheckEvery: c.lora.linkCheckEvery, linkCheckMaxFailures: c.lora.linkCheckMaxFailures },
-        mqtt: { prefix: c.mqtt.prefix, statusInterval: c.mqtt.statusInterval },
+        mqtt: { prefix: c.mqtt.prefix, statusInterval: c.mqtt.statusInterval, auth: c.mqtt.auth },
         auth: { user: c.auth.user, password: "", password2: "", disable: false },
       };
     } catch (e) {
@@ -192,7 +192,7 @@ window.app = () => ({
   async checkSession() {
     try {
       this.session = { checked: true, ...(await api("/api/session")) };
-      if (!this.login.user) this.login.user = this.session.user || "admin";
+      if (!this.login.user) this.login.user = "admin";
     } catch (e) {
       this.session = { checked: true, access: true }; // offline: keep the UI, refresh() shows "offline"
     }
@@ -248,7 +248,7 @@ window.app = () => ({
     if (section === "wifi") {
       body.wifi = { apSsid: f.apSsid, apChannel: f.apChannel, staSsid: f.staSsid, hostname: f.hostname, apPassword: f.apPassword, staPassword: f.staPassword, apOpen: f.apOpen };
     } else if (section === "mqtt") {
-      body.mqtt = { prefix: f.prefix, statusInterval: f.statusInterval };
+      body.mqtt = { prefix: f.prefix, statusInterval: f.statusInterval, auth: f.auth };
     } else if (section === "auth") {
       if (!f.disable && f.password !== f.password2) return this.notify("Passwords do not match", true);
       if (!f.disable && !f.password && !this.config.auth.enabled) return this.notify("Enter a password to enable authentication", true);

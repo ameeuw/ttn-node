@@ -15,12 +15,7 @@ SemaphoreHandle_t registryLock = xSemaphoreCreateMutex();
 
 PicoMQTT::ConnectReturnCode NodeMqttServer::auth(const char *client_id, const char *username, const char *password)
 {
-    if (!authEnabled())
-    {
-        Serial.printf("MQTT: rejected client '%s' (setup mode: no admin password set)\n", client_id ? client_id : "");
-        return PicoMQTT::CRC_NOT_AUTHORIZED;
-    }
-    if (checkCredentials(username, password))
+    if (!mqttAuthRequired() || checkCredentials(username, password))
         return PicoMQTT::CRC_ACCEPTED;
     Serial.printf("MQTT: rejected client '%s' (bad credentials)\n", client_id ? client_id : "");
     return PicoMQTT::CRC_BAD_USERNAME_OR_PASSWORD;

@@ -44,11 +44,9 @@ one library set. Everything board-specific lives in `src/boards/<env>/`, see
 2. **Firmware:** `pio run -e <env> -t upload`
 3. **Web UI:** `pio run -e <env> -t uploadfs` – builds `web/` with npm (Node.js needed) into
    `data/` and flashes it to LittleFS.
-4. Connect to the access point (default `LUDWIG`). Its password is generated on first boot and
-   shown on the display and the serial console (unless `WIFI_PASSWORD` is set). Open
-   http://192.168.4.1 and set an admin password under Settings → Authentication; until then the
-   device is in setup mode (see [Security](#security)). After that the UI is also reachable over
-   station mode at `http://<hostname>.local`.
+4. Connect to the access point (default `LUDWIG`, open unless a password is set) and open
+   http://192.168.4.1 – or, with station mode, `http://<hostname>.local`. Set an admin password
+   under Settings → Authentication before joining a shared network (see [Security](#security)).
 
 TTN device settings: frequency plan `EU_863_870_TTN`, LoRaWAN 1.0.x or 1.1. The node stores its
 DevNonce counter and session in flash; after erasing the flash or changing keys, reset the used
@@ -110,12 +108,12 @@ the 1:10m source layers are downloaded once into `web/.cache/`, the generated fi
 
 All endpoints are under `/api`. Every document carries `time` (UTC seconds, `null` while the
 clock is not set) and `uptimeMs` (ms since boot); unknown values are `null`. Errors:
-`{"ok": false, "error": "..."}`. Every endpoint except the first three needs a login (see
-[Security](#security)); scripts use HTTP Basic: `curl -u admin:<password> http://<ip>/api/status`.
+`{"ok": false, "error": "..."}`. Once an admin password is set, every endpoint except the first
+three needs a login (see [Security](#security)); scripts use HTTP Basic: `curl -u admin:<password> http://<ip>/api/status`.
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/session` | `{authEnabled, authenticated, access, setup, apSsid}` – public |
+| GET | `/api/session` | `{authEnabled, authenticated, access}` – public |
 | POST | `/api/login` | `{user, password}` → session cookie (`HttpOnly`, `SameSite=Strict`) – public |
 | POST | `/api/logout` | drop the session – public |
 | GET | `/api/status` | `{time, uptimeMs, lora, gps, power, system, payloads, tasks, registry}` |
@@ -168,42 +166,38 @@ other message (up to 2 KB) goes to the payload definitions with an MQTT source.
 
 ## Security
 
-**Admin password.** One user (default `admin`) and password protect the REST API and the MQTT
-broker (TCP and WebSocket); the static UI files are public. The device stores only a salted hash:
-PBKDF2-HMAC-SHA256 (mbedTLS), 16-byte random salt, record
-`pbkdf2-sha256$<iterations>$<salt>$<hash>` in NVS. The iteration count is calibrated on the
-chip at the first hash to ~250 ms per check (logged on the serial console; fix it with
-`-D AUTH_PBKDF2_ITERATIONS=<n>`). Once a user/password pair has been verified, the device keeps an
-HMAC of it under a random per-boot key in RAM, so repeated MQTT connects and Basic requests are
-fast. Comparisons are constant-time. The browser logs in once (`POST /api/login`) and then uses a
-random session cookie (RAM only, 12 h idle timeout, all sessions end when the password changes);
-scripts send HTTP Basic with every request. MQTT clients such as Tasmota nodes need the same
-credentials.
+Defaults favour first-time setup: whoever has the device in hand controls it. Without an admin
+password the access point is open (unless `WIFI_PASSWORD` or a password in Settings → WiFi is
+set), and the web UI and API are open on every interface, as in earlier firmware; the UI shows a
+warning banner and the serial console a warning at boot. Set a password before the node joins a
+network that others use.
 
-**Setup mode.** Until a password is set, the API only answers clients on the device's own
-access point (403 `{setup: true}` on the station network), and the MQTT broker accepts no
-clients. Removing the password in Settings returns to setup mode.
+**Admin password** (Settings → Authentication, or `AUTH_PASSWORD` in the keyfile). Once set,
+every `/api` route needs a login; the static UI files stay public. The device stores only a
+salted hash: PBKDF2-HMAC-SHA256 (mbedTLS), 16-byte random salt, record
+`pbkdf2-sha256$<iterations>$<salt>$<hash>` in NVS. The iteration count is calibrated on the chip
+at the first hash to ~250 ms per check (logged on the serial console; fix it with
+`-D AUTH_PBKDF2_ITERATIONS=<n>`). A verified user/password pair is remembered as an HMAC under a
+random per-boot key in RAM, so repeated MQTT connects and Basic requests are fast. Comparisons
+are constant-time; `/api/config` reports only `auth.enabled`, never the password or the hash. The
+browser logs in once (`POST /api/login`) and then uses a random session cookie (`HttpOnly`,
+`SameSite=Strict`, RAM only, 12 h idle timeout, all sessions end when the password changes);
+scripts send HTTP Basic with every request (`curl -u admin:<password>`). Removing the password
+returns to open access.
 
-**Access point.** WPA2 with a random 12-character password generated on first boot and stored
-in NVS (shown on the display and printed on the serial console at every boot until it is
-changed), unless `WIFI_PASSWORD` is set. An open access point is only possible by choosing it
-explicitly in Settings → WiFi. Physical access (display, serial console, flash) is trusted.
+**MQTT login** (Settings → MQTT → "require login", or `-D MQTT_AUTH=true`): off by default, so
+Tasmota nodes and other clients connect without credentials. When on, clients log in with the
+admin user and password (no separate MQTT credential: one password to manage, same hash). It
+needs an admin password and turns off when the password is removed.
 
-**Updating boards that ran earlier firmware** (no flash erase needed):
-- A plaintext admin password saved in NVS is hashed on the first boot and the plaintext deleted.
-- Boards without an admin password come up in **setup mode**: REST and MQTT over the station
-  network stop working until a password is set. Either connect to the access point and set it
-  in Settings → Authentication, or put `#define AUTH_PASSWORD "<password>"` (and optionally
-  `AUTH_USER`) into the board's keyfile before flashing; it is hashed into NVS on the first boot
-  and only applies while no password is stored. Then add `-u admin:<password>` to scripts.
-- The access point gets a generated password unless one was set before (earlier firmware stored
-  the open default the same way as an explicit choice). It is on the display/serial console;
-  re-select "open access point" in Settings → WiFi to keep it open.
-- Browsers: the old HTTP Digest dialog is replaced by the UI's login form.
+**Updating boards that ran earlier firmware** (no flash erase, no keyfile change needed): a
+plaintext admin password saved in NVS is hashed on the first boot and the plaintext entry
+deleted. Boards without a password stay open as before; the access point keeps its setting.
+Browsers see the UI's login form instead of the old HTTP Digest dialog.
 
 **TLS (not implemented).** The web server is plain HTTP, so the password crosses the network in
 clear text at login and with every Basic request, and the session cookie can be sniffed. Use a
-WPA2 network you trust (the access point is WPA2 by default). Assessment for HTTPS on these
+WPA2 network you trust (give the access point a password once set up). Assessment for HTTPS on these
 boards:
 - ESPAsyncWebServer/AsyncTCP have no TLS server on the ESP32. HTTPS would mean a second server:
   ESP-IDF's `esp_https_server` (included in the precompiled Arduino-ESP32 libs, mbedTLS is
@@ -315,8 +309,7 @@ them. When `uplinkQueue` is empty the RadioLib task takes the next pending paylo
 - [ ] Verify on air: link check / rejoin, GPS clock sync and position uplink (T-Beam 1W).
 - [ ] Add a LICENSE file (`web/LICENSE` belongs to the former TailAdmin template).
 
-Done from the earlier list: hashed admin password (PBKDF2) with secure defaults (generated AP
-password, setup mode), RadioLib 8, Tasmota and WiFi client registries, configurable payloads (replace
+Done from the earlier list: hashed admin password (PBKDF2), session login, optional MQTT login, RadioLib 8, Tasmota and WiFi client registries, configurable payloads (replace
 the C structs; newest message per payload wins), payload formatter export, fPort mapping, GPS time sync, time push to nodes via MQTT,
 downlinks and LoRaWAN events forwarded to MQTT, key management, status website (now the web
 UI, including GPS map).
