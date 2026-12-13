@@ -66,6 +66,12 @@ struct Runtime
     String lastTopic;
     String lastInput; // last MQTT message (for the web UI)
     String note;      // why nothing is sent / last problem
+    // gps source, minimum distance (gps-move.h): position in the pending message and the
+    // last one handed to the LoRaWAN task (since boot)
+    bool posPending = false;
+    double pendingLat = 0, pendingLng = 0;
+    bool posSent = false;
+    double sentLat = 0, sentLng = 0;
 };
 
 struct Payload
@@ -432,6 +438,9 @@ static void apply(std::vector<Def> &defs, bool defaults)
             p.rt.lastInputMs = old.rt.lastInputMs;
             p.rt.lastTopic = old.rt.lastTopic;
             p.rt.lastInput = old.rt.lastInput;
+            p.rt.posSent = old.rt.posSent;
+            p.rt.sentLat = old.rt.sentLat;
+            p.rt.sentLng = old.rt.sentLng;
         }
         next.push_back(p);
     }
@@ -665,6 +674,7 @@ void payloadsOnMqtt(const char *topic, const char *payload, size_t length)
 void payloadsTick()
 {
     uint32_t now = millis();
+    uint32_t minDistanceM = nodeConfig.gpsMinDistanceM, maxSilenceS = nodeConfig.gpsMaxSilenceS;
     std::vector<size_t> due;
     xSemaphoreTake(lock, portMAX_DELAY);
     uint32_t gen = generation;
@@ -686,7 +696,25 @@ void payloadsTick()
             else if (gpsInGeofence(g.lat, g.lng))
                 p.rt.note = "inside a geofence";
             else
-                due.push_back(i);
+            {
+                float distanceM = p.rt.posSent ? gpsDistanceM(p.rt.sentLat, p.rt.sentLng, g.lat, g.lng) : NAN;
+                uint32_t silentS = p.rt.sent ? (now - p.rt.lastUplinkMs) / 1000 : UINT32_MAX;
+                GpsUplinkReason r = gpsUplinkDecision(minDistanceM, maxSilenceS, p.rt.posSent, distanceM, g.hdop, silentS);
+                if (r == GPS_UPLINK_SKIP)
+                {
+                    p.rt.note = "moved " + String(distanceM, 0) + " of " + String(minDistanceM) + " m";
+                    if (!isnan(g.hdop) && g.hdop > GPS_MOVE_MAX_HDOP)
+                        p.rt.note += " (HDOP " + String(g.hdop, 1) + " too poor to count)";
+                    if (maxSilenceS)
+                        p.rt.note += ", heartbeat in " + String(maxSilenceS - silentS) + " s";
+                }
+                else
+                {
+                    if (r != GPS_UPLINK_ALWAYS)
+                        Serial.printf("Payloads: '%s' due (%s, %.0f m)\n", p.def.id.c_str(), gpsUplinkReasonName(r), distanceM);
+                    due.push_back(i);
+                }
+            }
 #else
             p.rt.note = "this board has no GPS";
 #endif
@@ -698,16 +726,27 @@ void payloadsTick()
     if (due.empty())
         return;
 
+#ifdef HAS_GPS
+    GpsStatus g = getGpsStatus(); // the position encoded below (same snapshot, read just before)
+#endif
     DynamicJsonDocument status(8192);
     bool ok = buildStatusDoc(status);
     xSemaphoreTake(lock, portMAX_DELAY);
     if (gen == generation)
         for (size_t i : due)
         {
-            if (ok)
-                storePending(payloads[i], status.as<JsonVariantConst>());
-            else
-                payloads[i].rt.note = "status document too large";
+            Payload &p = payloads[i];
+            if (!ok)
+            {
+                p.rt.note = "status document too large";
+                continue;
+            }
+            storePending(p, status.as<JsonVariantConst>());
+#ifdef HAS_GPS
+            p.rt.posPending = p.def.source == SRC_GPS && g.lastFixMs;
+            p.rt.pendingLat = g.lat;
+            p.rt.pendingLng = g.lng;
+#endif
         }
     xSemaphoreGive(lock);
 }
@@ -741,6 +780,16 @@ linkMessage *payloadsTakeUplink()
             best->rt.sent = true;
             best->rt.lastUplinkMs = now;
             best->rt.lastUplinkTime = deviceTimeOrZero();
+            if (best->rt.posPending)
+            {
+                best->rt.posPending = false;
+                best->rt.posSent = true;
+                best->rt.sentLat = best->rt.pendingLat;
+                best->rt.sentLng = best->rt.pendingLng;
+#ifdef HAS_GPS
+                gpsSetSentPosition(best->rt.sentLat, best->rt.sentLng);
+#endif
+            }
         }
         else
         {

@@ -44,6 +44,12 @@ SemaphoreHandle_t configLock = xSemaphoreCreateMutex();
 #ifndef LORAWAN_LINK_CHECK_MAX_FAILURES
 #define LORAWAN_LINK_CHECK_MAX_FAILURES 3
 #endif
+#ifndef GPS_MIN_DISTANCE_M
+#define GPS_MIN_DISTANCE_M 0 // off: gps payloads every interval
+#endif
+#ifndef GPS_MAX_SILENCE_SECONDS
+#define GPS_MAX_SILENCE_SECONDS 3600
+#endif
 #ifndef LORAWAN_JOIN_EUI
 #define LORAWAN_JOIN_EUI 0
 #endif
@@ -119,6 +125,8 @@ void loadConfig()
     nodeConfig.statusIntervalS = MQTT_STATUS_INTERVAL_SECONDS;
     nodeConfig.authUser = AUTH_USER;
     nodeConfig.authPassword = AUTH_PASSWORD;
+    nodeConfig.gpsMinDistanceM = GPS_MIN_DISTANCE_M;
+    nodeConfig.gpsMaxSilenceS = GPS_MAX_SILENCE_SECONDS;
     nodeConfig.joinEui = LORAWAN_JOIN_EUI;
     nodeConfig.devEui = LORAWAN_DEV_EUI;
     const uint8_t appKey[16] = {LORAWAN_APP_KEY};
@@ -178,6 +186,10 @@ void loadConfig()
         nodeConfig.authUser = p.getString("auth_user");
     if (p.isKey("auth_pw"))
         nodeConfig.authPassword = p.getString("auth_pw");
+    if (p.isKey("gps_mindist"))
+        nodeConfig.gpsMinDistanceM = p.getULong("gps_mindist");
+    if (p.isKey("gps_maxsil"))
+        nodeConfig.gpsMaxSilenceS = p.getULong("gps_maxsil");
     p.end();
 }
 
@@ -209,6 +221,10 @@ void configToJson(JsonObject out)
     JsonObject auth = out.createNestedObject("auth");
     auth["enabled"] = nodeConfig.authPassword.length() > 0;
     auth["user"] = nodeConfig.authUser;
+
+    JsonObject gps = out.createNestedObject("gps");
+    gps["minDistance"] = nodeConfig.gpsMinDistanceM;
+    gps["maxSilence"] = nodeConfig.gpsMaxSilenceS;
 }
 
 bool authEnabled()
@@ -328,6 +344,25 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
             next.authPassword = "";
     }
 
+    JsonObjectConst gps = in["gps"];
+    if (!gps.isNull())
+    {
+        if (gps.containsKey("minDistance"))
+        {
+            long v = gps["minDistance"] | -1L;
+            if (v != 0 && (v < 10 || v > 100000))
+                return error = "gps.minDistance: 0 (off) or 10-100000 m", false;
+            next.gpsMinDistanceM = v;
+        }
+        if (gps.containsKey("maxSilence"))
+        {
+            long v = gps["maxSilence"] | -1L;
+            if (v != 0 && (v < 60 || v > 86400))
+                return error = "gps.maxSilence: 0 (never) or 60-86400 s", false;
+            next.gpsMaxSilenceS = v;
+        }
+    }
+
     JsonObjectConst lora = in["lora"];
     if (!lora.isNull())
     {
@@ -422,6 +457,8 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
     p.putULong("status_int", next.statusIntervalS);
     p.putString("auth_user", next.authUser);
     p.putString("auth_pw", next.authPassword);
+    p.putULong("gps_mindist", next.gpsMinDistanceM);
+    p.putULong("gps_maxsil", next.gpsMaxSilenceS);
     p.end();
 
     if (loraChanged)

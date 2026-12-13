@@ -26,6 +26,8 @@ struct NodeConfig
     uint32_t statusIntervalS; // MQTT status publishing, 0 = off
     String authUser;          // web UI/API (HTTP Digest) and MQTT broker
     String authPassword;      // empty = authentication off
+    uint32_t gpsMinDistanceM; // gps payloads only after moving this far, 0 = off (every interval)
+    uint32_t gpsMaxSilenceS;  // with a minimum distance: heartbeat after this many s, 0 = never
 };
 
 extern NodeConfig nodeConfig;
@@ -42,7 +44,7 @@ void configToJson(JsonObject out);
 // Validate and persist the fields present in `in`. Empty secret strings keep the old value.
 // Returns false (and sets `error`) if a field is invalid; nothing is saved then.
 // `rebootRequired` is set if WiFi or LoRaWAN credentials changed. Other settings
-// (interval, ADR, MQTT, authentication) apply immediately.
+// (interval, ADR, MQTT, authentication, GPS) apply immediately.
 bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequired);
 
 #endif

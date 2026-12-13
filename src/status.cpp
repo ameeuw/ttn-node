@@ -283,6 +283,22 @@ void gpsStatusJson(JsonObject parent)
     }
     else
         o["position"] = nullptr;
+    // last position sent in a gps payload; distanceM = from there to the last known position
+    GpsSentPosition s = gpsSentPosition();
+    if (s.valid)
+    {
+        JsonObject last = o.createNestedObject("lastSent");
+        last["lat"] = serialized(String(s.lat, 6));
+        last["lng"] = serialized(String(s.lng, 6));
+        last["uptimeMs"] = s.ms;
+        addTime(last, "time", s.time);
+        if (g.lastFixMs)
+            last["distanceM"] = serialized(String(gpsDistanceM(s.lat, s.lng, g.lat, g.lng), 0));
+        else
+            last["distanceM"] = nullptr;
+    }
+    else
+        o["lastSent"] = nullptr;
     o["satellites"] = g.satellites;
     nullableNumber(o, "hdop", g.hdop, 2);
     o["clockSynced"] = g.clockSynced;

@@ -106,7 +106,7 @@ window.app = () => ({
   uplinks: [],
   downlinks: [],
   config: {},
-  form: { wifi: {}, lora: {}, mqtt: {}, auth: {} },
+  form: { wifi: {}, lora: {}, mqtt: {}, auth: {}, gps: {} },
   rebootRequired: false,
   uplink: { fPort: 1, hex: "01" },
   payloadDefs: [], // saved payload definitions (set by the Payloads tab), for decoding uplinks
@@ -187,6 +187,7 @@ window.app = () => ({
         lora: { joinEui: c.lora.joinEui, devEui: c.lora.devEui, appKey: "", nwkKey: "", version: c.lora.version, uplinkInterval: c.lora.uplinkInterval, adr: c.lora.adr, linkCheckEvery: c.lora.linkCheckEvery, linkCheckMaxFailures: c.lora.linkCheckMaxFailures },
         mqtt: { prefix: c.mqtt.prefix, statusInterval: c.mqtt.statusInterval },
         auth: { user: c.auth.user, password: "", password2: "", disable: false },
+        gps: { minDistance: c.gps?.minDistance ?? 0, maxSilence: c.gps?.maxSilence ?? 0 },
       };
     } catch (e) {
       this.notify(`Loading settings failed: ${e.message}`, true);
@@ -223,6 +224,8 @@ window.app = () => ({
     const body = {};
     if (section === "wifi") {
       body.wifi = { apSsid: f.apSsid, apChannel: f.apChannel, staSsid: f.staSsid, hostname: f.hostname, apPassword: f.apPassword, staPassword: f.staPassword, apOpen: f.apOpen };
+    } else if (section === "gps") {
+      body.gps = { minDistance: f.minDistance, maxSilence: f.maxSilence };
     } else if (section === "mqtt") {
       body.mqtt = { prefix: f.prefix, statusInterval: f.statusInterval };
     } else if (section === "auth") {
@@ -452,6 +455,11 @@ window.app = () => ({
       { label: "Fix", value: g.fix ? "yes" : g.present ? "searching" : "no receiver data", hint: `${g.satellites} satellites${g.hdop !== null ? `, HDOP ${g.hdop.toFixed(1)}` : ""}` },
       { label: "Position", value: p ? `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}` : "-", hint: p ? (g.fix ? "current" : `last known, ${this.ago(p.uptimeMs)}`) : "never had a fix" },
       { label: "Altitude / speed", value: p ? fmt(p.altM, "m") : "-", hint: p ? `${fmt(p.speedKmh, "km/h", 1)}${p.courseDeg !== null ? `, ${p.courseDeg.toFixed(0)}°` : ""}` : "" },
+      {
+        label: "Last sent",
+        value: g.lastSent ? `${g.lastSent.lat.toFixed(5)}, ${g.lastSent.lng.toFixed(5)}` : "-",
+        hint: g.lastSent ? `${this.ago(g.lastSent.uptimeMs)}${g.lastSent.distanceM !== null ? `, moved ${g.lastSent.distanceM.toFixed(0)} m since` : ""}` : "no position uplink since boot",
+      },
       { label: "Clock", value: g.clockSynced ? "from GPS" : "not from GPS", hint: `NMEA: ${g.nmea.chars} chars, ${g.nmea.failedChecksums} checksum errors` },
     ];
   },
