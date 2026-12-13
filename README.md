@@ -181,6 +181,63 @@ the password is stored unencrypted in the device's flash.
   after a join (fixed upstream after 8.0.0, #1960), otherwise a reboot before the first uplink
   forces a new join.
 
+### Without TTN: Tasmota LoRaWAN bridge
+
+A Tasmota device with a LoRa radio can act as a single-channel network server
+([LoRaWAN bridge](https://tasmota.github.io/docs/LoRa/)): ttn-node → LoRaWAN → Tasmota →
+MQTT, with no gateway or internet. Tested with Tasmota 16.0.0.8 on a TTGO LoRa32 and a Heltec
+Wireless Paper.
+
+**ttn-node** (Settings > LoRaWAN): LoRaWAN version 1.0.x, the AppKey you give the bridge, and
+**Single-channel network** on (`"lora": {"singleChannel": true}`). The node then sends joins
+and uplinks on 868.1 MHz at DR3 (SF9) only (`LORAWAN_SINGLE_CHANNEL_DR`), so payloads are
+limited to 115 bytes. ADR stays off in this mode, whatever the ADR setting says: with one
+channel and one data rate there is nothing to adapt. Switching the setting needs a reboot and a new join; the DevNonce
+counter is kept.
+
+**Bridge** (an ESP32 with an SX127x or SX126x, e.g. a TTGO LoRa32): a tasmota32 build with
+`USE_SPI`, `USE_SPI_LORA`, `USE_LORA_SX127X` (or `USE_LORA_SX126X`), `USE_LORAWAN_BRIDGE` and
+`USE_UFILESYS` (in `user_config_override.h`). On a TTGO LoRa32 set the GPIOs to SPI MOSI 27,
+SPI MISO 19, SPI CLK 5, LoRa CS 18, LoRa Rst 23, LoRa DIO0 26 and LoRa DIO1 33. Then in the console:
+
+```
+LoRaConfig 2                     # EU868 LoRaWAN defaults: 868.1 MHz, SF9, sync word 0x34
+LoRaWanBridge 1
+LoRaWanAppKey1 <AppKey>          # node 1 = this ttn-node
+LoRaWanName1 ttn-node
+LoRaWanDecoder1 ttn-node.be
+```
+
+For decoded values, upload `LwDecode.be` (from `tasmota/berry/lorawan/decoders` in the Tasmota
+repository) and `ttn-node.be` (web UI > Payloads > Tasmota LoRaWAN bridge decoder, regenerate
+after changing payloads) to the file system, add `load("LwDecode.be")` to `autoexec.be` and run
+`BrRestart`. The bridge then publishes on `tele/<topic>/SENSOR`, for example:
+
+```json
+{"LwDecoded":{"heltec":{"RSSI":-35,"Node":1,"time":0,"co2":612,"PayloadId":"co2","illuminance":345}}}
+```
+
+Limits of the bridge: LoRaWAN 1.0.x OTAA only, up to 16 nodes, one channel. The bridge also
+answers LinkCheckReq, DeviceTimeReq and confirmed uplinks (not tested with ttn-node yet). `LoRaWanSend<n>` downlinks are sent
+immediately (Class C), so they don't reach a Class A node like ttn-node.
+
+Known problems with the bridge (Tasmota 16.0.0.8):
+
+- After sending a downlink (JoinAccept, LinkADRReq, LinkCheckAns, ...) the bridge sometimes
+  stops receiving until it restarts. On ESP32 it sends downlinks from a timer task while the
+  main loop keeps polling the radio, and the two corrupt each other's SPI access. Fewer
+  downlinks mean fewer chances: ttn-node keeps ADR off in single-channel mode, and a long
+  LinkCheck interval helps.
+- The bridge sends the same JoinNonce for every join of a node. RadioLib rejects a repeated
+  JoinNonce (`-1111`), so ttn-node joins a bridge only once; to join again, wipe the node's
+  nonces (change a LoRaWAN key, or switch the LoRaWAN version back and forth) and reboot.
+
+Both are fixed by a patch to the Tasmota LoRa driver (a radio mutex, and a JoinNonce stored per
+node). On the bench (LinkCheck on every uplink, 15 uplinks) the unpatched bridge answered 1 of
+15 and its rejoin was rejected by the node (-1111); the patched one answered 15 of 15 and the
+rejoin worked. The patch is not in a Tasmota release yet.
+- Berry computes in single precision: scaled values show rounding noise (`56.099998`).
+
 ## Uplink payloads
 
 What is sent is configured at runtime (web UI > Payloads, `/api/payloads`; stored in NVS, so a
@@ -208,7 +265,7 @@ Fields are packed little endian without padding. Integer types `u8 i8 u16 i16 u3
 `round((value − offset) × scale)`, clamped to the type; the type's largest value means "no
 value" (missing, `null` or not a number) and decodes to `null`. `f32`/`f64` use NaN for that.
 Limits: 16 definitions, 32 fields, 222 bytes (EU868: ≤ 51 bytes fit every data rate, ≤ 115
-bytes need DR3+).
+bytes need DR3+; a single-channel network allows 115).
 
 Built-in defaults (`include/default-payloads.h`): GPS position (fPort 15, 18 bytes), power and
 battery (17, off), system and link (18, off), and the Tasmota nodes TRACER (12), METER (13, off),
@@ -219,7 +276,8 @@ first; uplinks queued by hand (web UI, API) go first.
 
 The codec (`payload-formatters/src/codec.js`) decodes uplinks in the web UI and generates the
 TTN uplink formatter (web UI > Payloads > TTN formatter; paste it into the TTN console after
-every change). Tests: `cd payload-formatters && npm test`. The firmware encoder
+every change) and the Berry decoder for the Tasmota LoRaWAN bridge. Tests:
+`cd payload-formatters && npm test`. The firmware encoder
 (`src/payloads.cpp`) follows the same rules; the preview in the web UI compares both.
 
 ## Architecture
