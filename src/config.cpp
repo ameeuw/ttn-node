@@ -1,5 +1,10 @@
 #include "config.h"
+#include "auth-hash.h"
 #include <Preferences.h>
+#include <bootloader_random.h>
+#include <esp_random.h>
+#include <esp_timer.h>
+#include <mbedtls/md.h>
 
 NodeConfig nodeConfig;
 SemaphoreHandle_t configLock = xSemaphoreCreateMutex();
@@ -12,7 +17,7 @@ SemaphoreHandle_t configLock = xSemaphoreCreateMutex();
 #define WIFI_AP_SSID "LUDWIG"
 #endif
 #ifndef WIFI_PASSWORD
-#define WIFI_PASSWORD ""
+#define WIFI_PASSWORD "" // none: a random one is generated on first boot (loadConfig())
 #endif
 #ifndef WIFI_STA_SSID
 #define WIFI_STA_SSID ""
@@ -36,8 +41,14 @@ SemaphoreHandle_t configLock = xSemaphoreCreateMutex();
 #define AUTH_USER "admin"
 #endif
 #ifndef AUTH_PASSWORD
-#define AUTH_PASSWORD "" // authentication off
+#define AUTH_PASSWORD "" // none: setup mode until one is set in the web UI (hashed on first boot otherwise)
 #endif
+// PBKDF2 iterations for new password hashes. 0 = measure this chip once and pick a count that
+// takes ~AUTH_PBKDF2_TARGET_MS per login (logged on the serial console).
+#ifndef AUTH_PBKDF2_ITERATIONS
+#define AUTH_PBKDF2_ITERATIONS 0
+#endif
+#define AUTH_PBKDF2_TARGET_MS 250
 #ifndef LORAWAN_LINK_CHECK_EVERY
 #define LORAWAN_LINK_CHECK_EVERY 10
 #endif
@@ -104,6 +115,71 @@ static bool parseHex(const char *in, uint8_t *out, size_t n)
     return got == n && hi < 0;
 }
 
+// ---- secrets ----
+
+// esp_fill_random() is a true RNG only while WiFi/BT run (or the bootloader entropy source is
+// enabled, see loadConfig()).
+static String randomPassword(size_t len)
+{
+    // no 0/o, 1/l/i: easy to read off a display and to type on a phone
+    static const char alphabet[] = "abcdefghjkmnpqrstuvwxyz23456789";
+    String s;
+    for (size_t i = 0; i < len; i++)
+        s += alphabet[esp_random() % (sizeof(alphabet) - 1)];
+    return s;
+}
+
+static uint32_t pbkdf2Iterations()
+{
+    static uint32_t iterations = AUTH_PBKDF2_ITERATIONS;
+    if (iterations)
+        return iterations;
+    const uint32_t probe = 1000;
+    uint8_t salt[AUTH_SALT_LEN] = {0}, out[AUTH_HASH_LEN];
+    int64_t t0 = esp_timer_get_time();
+    authPbkdf2Sha256((const uint8_t *)"calibration", 11, salt, sizeof(salt), probe, out, sizeof(out));
+    int64_t us = esp_timer_get_time() - t0;
+    uint32_t n = us > 0 ? (uint32_t)(probe * AUTH_PBKDF2_TARGET_MS * 1000LL / us) : probe;
+    n = n / 1000 * 1000;
+    iterations = n < 1000 ? 1000 : (n > 100000 ? 100000 : n);
+    Serial.printf("auth: PBKDF2-HMAC-SHA256 takes %lu us per 1000 iterations, using %lu (~%lu ms per login)\n",
+                  (unsigned long)us, (unsigned long)iterations, (unsigned long)(us * iterations / probe / 1000));
+    return iterations;
+}
+
+static bool hashPassword(const String &password, String &record)
+{
+    uint8_t salt[AUTH_SALT_LEN];
+    char buf[AUTH_RECORD_MAX];
+    esp_fill_random(salt, sizeof(salt));
+    if (!authHashCreate(password.c_str(), salt, sizeof(salt), pbkdf2Iterations(), buf, sizeof(buf)))
+        return false;
+    record = buf;
+    return true;
+}
+
+// Credentials that passed PBKDF2 once, as HMAC-SHA256(random per-boot key, user NUL password):
+// later checks of the same pair (every MQTT connect, every HTTP Basic request) are fast. Cleared
+// when the user or password changes. Guarded by configLock.
+static const int VERIFIED_SLOTS = 4;
+static uint8_t verifiedKey[32];
+static bool verifiedKeySet = false;
+static uint8_t verified[VERIFIED_SLOTS][32];
+static int verifiedCount = 0, verifiedNext = 0;
+static uint32_t authGeneration = 0;
+
+static void credentialTag(const char *user, const char *password, uint8_t out[32])
+{
+    mbedtls_md_context_t ctx;
+    mbedtls_md_init(&ctx);
+    mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1);
+    mbedtls_md_hmac_starts(&ctx, verifiedKey, sizeof(verifiedKey));
+    mbedtls_md_hmac_update(&ctx, (const uint8_t *)user, strlen(user) + 1); // with the NUL as separator
+    mbedtls_md_hmac_update(&ctx, (const uint8_t *)password, strlen(password));
+    mbedtls_md_hmac_finish(&ctx, out);
+    mbedtls_md_free(&ctx);
+}
+
 void loadConfig()
 {
     // Compile-time defaults
@@ -118,7 +194,8 @@ void loadConfig()
     nodeConfig.mqttPrefix = MQTT_PREFIX;
     nodeConfig.statusIntervalS = MQTT_STATUS_INTERVAL_SECONDS;
     nodeConfig.authUser = AUTH_USER;
-    nodeConfig.authPassword = AUTH_PASSWORD;
+    nodeConfig.authHash = "";
+    nodeConfig.apPasswordGenerated = false;
     nodeConfig.joinEui = LORAWAN_JOIN_EUI;
     nodeConfig.devEui = LORAWAN_DEV_EUI;
     const uint8_t appKey[16] = {LORAWAN_APP_KEY};
@@ -140,8 +217,6 @@ void loadConfig()
         return;
     if (p.isKey("ap_ssid"))
         nodeConfig.apSsid = p.getString("ap_ssid");
-    if (p.isKey("ap_pw"))
-        nodeConfig.apPassword = p.getString("ap_pw");
     if (p.isKey("sta_ssid"))
         nodeConfig.staSsid = p.getString("sta_ssid");
     if (p.isKey("sta_pw"))
@@ -176,8 +251,59 @@ void loadConfig()
         nodeConfig.statusIntervalS = p.getULong("status_int");
     if (p.isKey("auth_user"))
         nodeConfig.authUser = p.getString("auth_user");
+
+    // First-boot secrets below are generated before WiFi starts: use the bootloader's entropy
+    // source meanwhile (ESP-IDF bootloader_random.h; must be off again before WiFi/ADC use).
+    bootloader_random_enable();
+
+    // Access point password: open only if chosen in Settings ("ap_open"). Otherwise the saved
+    // password, WIFI_PASSWORD, or one generated now. Earlier firmware saved "" for an open AP
+    // (the old default) without "ap_open": those boards get a generated password too.
+    String apPw = p.isKey("ap_pw") ? p.getString("ap_pw") : String();
+    if (p.isKey("ap_open") && p.getBool("ap_open"))
+        nodeConfig.apPassword = "";
+    else if (apPw.length())
+    {
+        nodeConfig.apPassword = apPw;
+        nodeConfig.apPasswordGenerated = p.isKey("ap_gen") && p.getBool("ap_gen");
+    }
+    else if (nodeConfig.apPassword.length() == 0) // no WIFI_PASSWORD either
+    {
+        nodeConfig.apPassword = randomPassword(12);
+        nodeConfig.apPasswordGenerated = true;
+        p.putString("ap_pw", nodeConfig.apPassword);
+        p.putBool("ap_gen", true);
+    }
+
+    // Admin password: only the PBKDF2 record is stored ("auth_hash"). Without one, the plaintext
+    // "auth_pw" of earlier firmware is migrated, else AUTH_PASSWORD (build flag/keyfile) is hashed.
+    // An empty "auth_hash" means the password was removed in Settings: setup mode.
+    if (p.isKey("auth_hash"))
+    {
+        String record = p.getString("auth_hash");
+        if (record.length() == 0 || authHashValid(record.c_str()))
+            nodeConfig.authHash = record;
+        else
+            Serial.println(F("auth: stored password hash is invalid, setup mode"));
+    }
+    else
+    {
+        String plain = p.isKey("auth_pw") ? p.getString("auth_pw") : String();
+        const char *from = "saved plaintext password";
+        if (plain.length() == 0)
+        {
+            plain = AUTH_PASSWORD;
+            from = "AUTH_PASSWORD";
+        }
+        if (plain.length() && hashPassword(plain, nodeConfig.authHash))
+        {
+            p.putString("auth_hash", nodeConfig.authHash);
+            Serial.printf("auth: %s hashed and stored\n", from);
+        }
+    }
     if (p.isKey("auth_pw"))
-        nodeConfig.authPassword = p.getString("auth_pw");
+        p.remove("auth_pw"); // never keep the plaintext
+    bootloader_random_disable();
     p.end();
 }
 
@@ -186,6 +312,7 @@ void configToJson(JsonObject out)
     JsonObject wifi = out.createNestedObject("wifi");
     wifi["apSsid"] = nodeConfig.apSsid;
     wifi["apPasswordSet"] = nodeConfig.apPassword.length() > 0;
+    wifi["apPasswordGenerated"] = nodeConfig.apPasswordGenerated;
     wifi["staSsid"] = nodeConfig.staSsid;
     wifi["staPasswordSet"] = nodeConfig.staPassword.length() > 0;
     wifi["hostname"] = nodeConfig.hostname;
@@ -207,25 +334,58 @@ void configToJson(JsonObject out)
     mqtt["statusInterval"] = nodeConfig.statusIntervalS;
 
     JsonObject auth = out.createNestedObject("auth");
-    auth["enabled"] = nodeConfig.authPassword.length() > 0;
+    auth["enabled"] = nodeConfig.authHash.length() > 0; // never the hash itself
     auth["user"] = nodeConfig.authUser;
 }
 
 bool authEnabled()
 {
     xSemaphoreTake(configLock, portMAX_DELAY);
-    bool on = nodeConfig.authPassword.length() > 0;
+    bool on = nodeConfig.authHash.length() > 0;
     xSemaphoreGive(configLock);
     return on;
 }
 
 bool checkCredentials(const char *user, const char *password)
 {
+    if (!user || !password)
+        return false;
     xSemaphoreTake(configLock, portMAX_DELAY);
-    bool ok = nodeConfig.authPassword.length() == 0 ||
-              (user && password && nodeConfig.authUser == user && nodeConfig.authPassword == password);
+    if (!verifiedKeySet) // first use is after WiFi start: esp_fill_random() is a true RNG then
+    {
+        esp_fill_random(verifiedKey, sizeof(verifiedKey));
+        verifiedKeySet = true;
+    }
+    String record = nodeConfig.authHash;
+    bool userOk = nodeConfig.authUser == user; // the user name is not secret
+    uint32_t generation = authGeneration;
     xSemaphoreGive(configLock);
-    return ok;
+    if (record.length() == 0 || !userOk)
+        return false;
+
+    uint8_t tag[32];
+    bool cached = false;
+    credentialTag(user, password, tag);
+    xSemaphoreTake(configLock, portMAX_DELAY);
+    for (int i = 0; i < verifiedCount && generation == authGeneration; i++)
+        cached |= authEqual(tag, verified[i], sizeof(tag));
+    xSemaphoreGive(configLock);
+    if (cached)
+        return true;
+
+    // Slow path outside the lock: PBKDF2 (~AUTH_PBKDF2_TARGET_MS)
+    if (!authHashVerify(password, record.c_str()))
+        return false;
+    xSemaphoreTake(configLock, portMAX_DELAY);
+    if (generation == authGeneration)
+    {
+        memcpy(verified[verifiedNext], tag, sizeof(tag));
+        verifiedNext = (verifiedNext + 1) % VERIFIED_SLOTS;
+        if (verifiedCount < VERIFIED_SLOTS)
+            verifiedCount++;
+    }
+    xSemaphoreGive(configLock);
+    return true;
 }
 
 bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequired)
@@ -251,11 +411,13 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
                 return error = "apPassword: 8-63 characters", false;
             wifiChanged = true;
             next.apPassword = v;
+            next.apPasswordGenerated = false;
         }
         if (wifi["apOpen"] == true)
         {
             wifiChanged |= next.apPassword.length() > 0;
             next.apPassword = "";
+            next.apPasswordGenerated = false;
         }
         if (wifi.containsKey("staSsid"))
         {
@@ -322,10 +484,11 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
             String v = auth["password"].as<String>();
             if (v.length() < 8 || v.length() > 64)
                 return error = "auth.password: 8-64 characters", false;
-            next.authPassword = v;
+            if (!hashPassword(v, next.authHash))
+                return error = "auth.password: hashing failed", false;
         }
         if (auth["disable"] == true)
-            next.authPassword = "";
+            next.authHash = ""; // back to setup mode
     }
 
     JsonObjectConst lora = in["lora"];
@@ -402,6 +565,8 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
         return error = "NVS not available", false;
     p.putString("ap_ssid", next.apSsid);
     p.putString("ap_pw", next.apPassword);
+    p.putBool("ap_open", next.apPassword.length() == 0); // see loadConfig()
+    p.putBool("ap_gen", next.apPasswordGenerated);
     p.putString("sta_ssid", next.staSsid);
     p.putString("sta_pw", next.staPassword);
     p.putString("host", next.hostname);
@@ -421,16 +586,23 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
     p.putString("mqtt_pfx", next.mqttPrefix);
     p.putULong("status_int", next.statusIntervalS);
     p.putString("auth_user", next.authUser);
-    p.putString("auth_pw", next.authPassword);
+    p.putString("auth_hash", next.authHash);
     p.end();
 
     if (loraChanged)
         clearLoraPersistence(); // different device: old session/nonces are meaningless
 
+    bool authChanged = next.authUser != nodeConfig.authUser || next.authHash != nodeConfig.authHash;
     xSemaphoreTake(configLock, portMAX_DELAY);
     nodeConfig = next;
+    if (authChanged)
+    {
+        authGeneration++;
+        verifiedCount = 0;
+    }
     xSemaphoreGive(configLock);
-    applyAuthConfig(); // web.cpp: HTTP middleware follows the new credentials immediately
+    if (authChanged)
+        applyAuthConfig(); // web.cpp: log out all browser sessions
     rebootRequired = wifiChanged || loraChanged;
     return true;
 }

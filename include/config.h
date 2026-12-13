@@ -8,7 +8,8 @@
 struct NodeConfig
 {
     String apSsid;
-    String apPassword;  // empty = open access point
+    String apPassword;  // empty = open access point (only if chosen explicitly, see loadConfig())
+    bool apPasswordGenerated; // apPassword was generated on first boot (shown on display/serial)
     String staSsid;     // empty = station mode off
     String staPassword;
     String hostname;    // mDNS name (<hostname>.local)
@@ -24,16 +25,20 @@ struct NodeConfig
     uint8_t linkCheckMaxFail;  // rejoin after this many unanswered link checks in a row
     String mqttPrefix;        // topic prefix: <prefix>/status/lora, <prefix>/lora/uplink, ...
     uint32_t statusIntervalS; // MQTT status publishing, 0 = off
-    String authUser;          // web UI/API (HTTP Digest) and MQTT broker
-    String authPassword;      // empty = authentication off
+    String authUser;          // web UI/API and MQTT broker
+    String authHash;          // PBKDF2 record (auth-hash.h); empty = no password: setup mode
 };
 
 extern NodeConfig nodeConfig;
 
 // Held while nodeConfig is replaced; take it to read String members from other tasks.
 extern SemaphoreHandle_t configLock;
-// Thread-safe check of MQTT/HTTP credentials (true if authentication is off).
+// Thread-safe check of MQTT/HTTP credentials against the stored hash. False if no password
+// is set (setup mode). The first check of a user/password pair runs PBKDF2 (~250 ms); pairs that
+// passed are remembered in RAM (keyed HMAC, not the password) until the password changes.
 bool checkCredentials(const char *user, const char *password);
+// True once an admin password is set. Without one the device is in setup mode: the web UI/API
+// only answer clients on the access point and the MQTT broker accepts no clients.
 bool authEnabled();
 
 void loadConfig();
