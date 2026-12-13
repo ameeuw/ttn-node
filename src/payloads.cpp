@@ -753,6 +753,17 @@ linkMessage *payloadsTakeUplink()
     return msg;
 }
 
+bool payloadsPendingOnPort(uint8_t fPort)
+{
+    bool pending = false;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    for (const Payload &p : payloads)
+        if (p.def.enabled && p.rt.pending && p.def.fPort == fPort)
+            pending = true;
+    xSemaphoreGive(lock);
+    return pending;
+}
+
 // ---------------------------------------------------------------------------
 // Web UI preview
 // ---------------------------------------------------------------------------

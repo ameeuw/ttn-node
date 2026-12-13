@@ -51,5 +51,8 @@ void payloadsOnMqtt(const char *topic, const char *payload, size_t length);
 void payloadsTick();
 // LoRaWAN task: the next pending payload as a linkMessage (caller frees), or NULL.
 linkMessage *payloadsTakeUplink();
+// LoRaWAN task: an enabled payload on `fPort` has a newer message waiting (it replaces a
+// failed uplink of that payload that waits for a retry).
+bool payloadsPendingOnPort(uint8_t fPort);
 
 #endif

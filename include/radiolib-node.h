@@ -17,6 +17,7 @@
 #define RADIOLIB_NODE_H_
 
 #include "include.h"
+#include "uplink-retry.h"
 
 // RadioLib 8.0.0 workarounds (remove when fixed upstream):
 // - activateOTAA() saves the session before marking it active (fixed after 8.0.0 in
@@ -106,6 +107,24 @@ extern Display_t &display;
 #define LORAWAN_JOIN_RETRY_MIN_SECONDS 30
 #endif
 
+// Retries of uplinks that failed for a temporary reason (duty cycle, radio busy, TX timeout;
+// see uplink-retry.h). Every attempt still waits the uplink interval. 0 retries = off.
+#ifndef LORAWAN_UPLINK_RETRIES
+#define LORAWAN_UPLINK_RETRIES 3
+#endif
+#ifndef LORAWAN_UPLINK_RETRY_BACKOFF_SECONDS // first retry; doubled for each further one
+#define LORAWAN_UPLINK_RETRY_BACKOFF_SECONDS 30
+#endif
+#ifndef LORAWAN_UPLINK_RETRY_MAX_BACKOFF_SECONDS
+#define LORAWAN_UPLINK_RETRY_MAX_BACKOFF_SECONDS 600
+#endif
+#ifndef LORAWAN_UPLINK_RETRY_MAX_AGE_SECONDS // give up this long after the first failure
+#define LORAWAN_UPLINK_RETRY_MAX_AGE_SECONDS 900
+#endif
+#ifndef LORAWAN_UPLINK_RETRY_SLOTS // failed uplinks kept at once (one per fPort), ~230 bytes each
+#define LORAWAN_UPLINK_RETRY_SLOTS 4
+#endif
+
 #if !defined(ABP_ACTIVATION) && !defined(OTAA_ACTIVATION)
 #define OTAA_ACTIVATION
 #endif
@@ -170,6 +189,9 @@ struct LoraStats
     uint8_t linkGateways;      // number of gateways that received the check
     uint8_t linkFailures;      // unanswered checks in a row
     uint16_t uplinksSinceCheck;
+    // Uplink retries (uplink-retry.h)
+    uint8_t retryPending;      // failed uplinks waiting for a retry
+    UplinkRetryStats retry;
 };
 
 extern volatile bool joined;
