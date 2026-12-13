@@ -269,6 +269,13 @@ static const LoRaWANBand_t *selectBand()
     return &singleChannelBand;
 }
 
+// ADR has nothing to adjust on a single-channel network (one channel, one data rate) and
+// only adds downlinks (LinkADRReq), so it stays off there whatever lora.adr says.
+static bool adrWanted()
+{
+    return nodeConfig.adr && !singleChannelActive;
+}
+
 size_t loraMaxPayloadBytes()
 {
     if (!nodeConfig.singleChannel)
@@ -319,7 +326,7 @@ static bool activate(uint32_t attempt)
         joined = true;
         if (state == RADIOLIB_LORAWAN_NEW_SESSION)
             node->saveSessionAfterJoin(); // RadioLib 8.0.0 saved it as not yet active
-        node->setADR(nodeConfig.adr);
+        node->setADR(adrWanted());
         updateStats(state);
         bool restored = (state == RADIOLIB_LORAWAN_SESSION_RESTORED);
         printEvent(millis(), restored ? "Session restored" : "Joined");
@@ -506,7 +513,7 @@ void radioLibTask(void *parameter)
     restorePersistence();
 
     uint32_t attempt = 0;
-    bool adrApplied = nodeConfig.adr;
+    bool adrApplied = adrWanted();
     while (true)
     {
         if (rejoinRequested)
@@ -527,9 +534,9 @@ void radioLibTask(void *parameter)
             updateStats(RADIOLIB_ERR_NONE);
         }
 
-        if (joined && adrApplied != nodeConfig.adr)
+        if (joined && adrApplied != adrWanted())
         {
-            adrApplied = nodeConfig.adr;
+            adrApplied = adrWanted();
             node->setADR(adrApplied);
         }
 
