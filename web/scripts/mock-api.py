@@ -14,6 +14,9 @@ DEFAULTS = json.loads(re.search(r'R"json\(([\s\S]*?)\)json"', open(os.path.join(
 state = {"payloads": DEFAULTS, "defaults": True}
 STATUS_DOC = {"gps": gps, "power": power, "system": {"memory": {"heap": {"free": 151234}}, "wifi": {"ap": {"clients": 1}}}, "lora": lora}
 MQTT_SAMPLE = {"StatusSNS": {"Time": "2026-12-10T10:00:00", "TRACER": {"batteryTemperature": 18.5, "batterySoc": 87, "batteryVoltage": 13.21, "batteryCurrent": -1.25, "pvVoltage": 18.4, "pvCurrent": 2.1, "pvPower": 38.6, "loadVoltage": 13.2, "loadCurrent": 0.4, "loadPower": 5.3, "consumptionDay": 0.42, "consumptionSum": 123.45, "productionSum": 456.78, "batteryMaxVoltage": 14.4}}}
+API["/api/payloads/suggestions"] = {"time": now, "uptimeMs": 100000, "timeoutS": 900, "overflow": False, "suggestions": [
+    {"source": {"type": "mqtt", "topic": "tele/plug/SENSOR"}, "uptimeMs": 88000, "fields": [{"name": "energyTotal", "path": "ENERGY.Total", "type": "u32", "scale": 1000, "value": 1234.567, "kind": "energy"}, {"name": "power", "path": "ENERGY.Power", "type": "i32", "scale": 10, "value": 342, "kind": "power"}, {"name": "voltage", "path": "ENERGY.Voltage", "type": "u16", "scale": 100, "value": 231, "kind": "voltage"}]},
+    {"source": {"type": "mqtt", "topic": "stat/COOLBOX/STATUS8", "root": "StatusSNS"}, "uptimeMs": 95000, "fields": [{"name": "dewPoint", "path": "AM2301.DewPoint", "type": "i16", "scale": 10, "value": 8.9, "kind": "temperature"}]}]}
 def payload_status():
     return [{"id": p["id"], "fPort": p["fPort"], "enabled": p.get("enabled", True), "source": p["source"]["type"], "size": 0, "counter": 3, "pending": False,
              "lastInput": {"uptimeMs": 95000, "topic": "stat/TRACER/STATUS8"} if p["id"] == "tracer" else None,
