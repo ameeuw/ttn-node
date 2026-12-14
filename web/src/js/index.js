@@ -465,6 +465,11 @@ window.app = () => ({
       { label: "Frame counters", value: `↑ ${l.fCnt.up}  ↓ ${l.fCnt.down}`, hint: l.lastUplink ? `last uplink ${this.ago(l.lastUplink.uptimeMs)}` : "no uplink yet" },
       { label: "Last downlink", value: l.lastDownlink ? `${l.lastDownlink.rssi.toFixed(0)} dBm` : "-", hint: l.lastDownlink ? `SNR ${l.lastDownlink.snr.toFixed(1)} dB, ${this.ago(l.lastDownlink.uptimeMs)}` : "none yet" },
       { label: "Queues", value: `↑ ${l.queue.uplink}  ↓ ${l.queue.downlink}`, hint: `uplink interval ${this.config.lora?.uplinkInterval ?? "-"} s` },
+      {
+        label: "Duty cycle",
+        value: !l.dutyCycle?.msPerHour ? "no limit" : l.dutyCycle.waitMs ? `wait ${duration(l.dutyCycle.waitMs)}` : "free",
+        hint: !l.dutyCycle?.msPerHour ? "" : `limit ${(l.dutyCycle.msPerHour / 36000).toFixed(2)} %, last airtime ${l.dutyCycle.lastAirtimeMs} ms${l.retry?.pending ? `, ${l.retry.pending} uplinks waiting` : ""}`,
+      },
       { label: "Last status", value: `${l.lastState}`, hint: STATUS[l.lastState] || "" },
       { label: "Activation", value: this.config.lora?.version ? `OTAA ${this.config.lora.version}` : "-", hint: this.config.lora ? `DevEUI ${this.config.lora.devEui}` : "" },
       {
