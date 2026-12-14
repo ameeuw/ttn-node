@@ -72,6 +72,37 @@ void test_duty_cycle_wait_is_minimum()
     TEST_ASSERT_EQUAL_UINT32(45000, r.nextDueInMs(0));
 }
 
+// A burst of manual uplinks on one fPort that runs into the duty cycle: the first deferred one
+// takes the slot, the next stays queued (room() is false) until that retry was handed out.
+void test_room_keeps_a_burst()
+{
+    UplinkRetry<2> r(CFG);
+    UplinkRetryEntry e;
+    TEST_ASSERT_TRUE(r.room(10));
+    TEST_ASSERT_TRUE(r.failed(fresh(10, 1), RADIOLIB_ERR_UPLINK_UNAVAILABLE, 0, 67000));
+    TEST_ASSERT_FALSE(r.room(10)); // would replace the waiting one
+    TEST_ASSERT_TRUE(r.room(11));
+    TEST_ASSERT_TRUE(r.failed(fresh(11, 2), RADIOLIB_ERR_UPLINK_UNAVAILABLE, 0, 67000));
+    TEST_ASSERT_FALSE(r.room(12)); // all slots in use: would evict the oldest
+    TEST_ASSERT_TRUE(r.takeDue(67000, e));
+    TEST_ASSERT_EQUAL(10, e.fPort);
+    r.sent(e);
+    TEST_ASSERT_TRUE(r.room(10));
+    TEST_ASSERT_EQUAL(0, r.stats().superseded);
+    TEST_ASSERT_EQUAL(0, r.stats().dropped);
+    TEST_ASSERT_EQUAL(1, r.stats().succeeded);
+}
+
+void test_remaining_ms()
+{
+    TEST_ASSERT_EQUAL_UINT32(67000, remainingMs(67000, 1000, 1000));
+    TEST_ASSERT_EQUAL_UINT32(7000, remainingMs(67000, 1000, 61000));
+    TEST_ASSERT_EQUAL_UINT32(0, remainingMs(67000, 1000, 68000));
+    TEST_ASSERT_EQUAL_UINT32(0, remainingMs(67000, 1000, 500000));
+    TEST_ASSERT_EQUAL_UINT32(0, remainingMs(0, 1000, 1000));                 // no duty cycle
+    TEST_ASSERT_EQUAL_UINT32(1000, remainingMs(5000, 0xFFFFF060u, 0)); // millis() wrapped, 4 s later
+}
+
 void test_success_counted()
 {
     UplinkRetry<4> r(CFG);
@@ -150,6 +181,8 @@ int main()
     RUN_TEST(test_permanent_error_not_kept);
     RUN_TEST(test_backoff_and_max_retries);
     RUN_TEST(test_duty_cycle_wait_is_minimum);
+    RUN_TEST(test_room_keeps_a_burst);
+    RUN_TEST(test_remaining_ms);
     RUN_TEST(test_success_counted);
     RUN_TEST(test_max_age);
     RUN_TEST(test_newest_wins_per_fport);

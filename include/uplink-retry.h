@@ -46,6 +46,13 @@ inline bool uplinkErrorIsTemporary(int16_t state)
     }
 }
 
+// What is left at `nowMs` of a wait of `waitMs` that was measured at `atMs` (duty cycle).
+inline uint32_t remainingMs(uint32_t waitMs, uint32_t atMs, uint32_t nowMs)
+{
+    uint32_t elapsed = nowMs - atMs;
+    return elapsed < waitMs ? waitMs - elapsed : 0;
+}
+
 struct UplinkRetryConfig
 {
     uint8_t maxRetries;    // retries after the first attempt; 0 = no retries
@@ -140,6 +147,10 @@ public:
         used[slot] = false;
         st.superseded++;
     }
+
+    // Could a failed uplink on `fPort` be kept without replacing a waiting one? (Manual
+    // uplinks stay queued meanwhile, so a burst that runs into the duty cycle loses none.)
+    bool room(uint8_t fPort) const { return find(fPort) < 0 && pending() < SLOTS; }
 
     // A retry taken with takeDue() is not sent: a newer message for its fPort is waiting.
     void discard(const UplinkRetryEntry &) { st.superseded++; }
