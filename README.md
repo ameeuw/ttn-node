@@ -90,8 +90,9 @@ Single page (Alpine.js + Tailwind, ~30 KB gzipped, served from LittleFS):
   areas from ~400 km across. The detail layers are only downloaded when first needed.
 - **MQTT** – explorer for the device's broker (topic tree, values, history, publish), modelled
   on [MQTT-Explorer](https://github.com/thomasnordquist/MQTT-Explorer).
-- **Payloads** – edit the uplink payload definitions (source, fields, types, scaling), preview
-  the encoding with current or pasted data, send one now, export the TTN uplink formatter.
+- **Payloads** – edit the uplink payload definitions (source, fields, types, scaling), add
+  fields from the sensors detected on the broker, preview the encoding with current or pasted
+  data, send one now, export the TTN uplink formatter.
 - **System** – chip, uptime, WiFi, memory, power (source, battery, USB input, PMU, power rails;
   boards with a power management chip), tasks, registered clients, set the clock. A battery
   badge in the header shows the charge on every tab.
@@ -117,6 +118,7 @@ clock is not set) and `uptimeMs` (ms since boot); unknown values are `null`. Err
 | POST | `/api/lora/uplink` | `{fPort, hex}` – queue an uplink |
 | POST | `/api/lora/rejoin` | forget the session and join again |
 | GET / POST | `/api/payloads` | payload definitions `{payloads[], defaults, limits, sources}` / replace all `{payloads[]}` |
+| GET | `/api/payloads/suggestions` | [sensor detection](#sensor-detection): `{timeoutS, overflow, suggestions: [{source, uptimeMs, fields[]}]}` |
 | POST | `/api/payloads/defaults` | back to the built-in definitions |
 | POST | `/api/payloads/test` | `{payload, input?, send?}` – encode a (possibly unsaved) definition → `{input, values, bytes[], size}`; without `input` the source's current data is used |
 | GET / POST | `/api/config` | settings (secrets only as "set" flags) / partial update `{wifi, lora, mqtt, auth}` |
@@ -214,6 +216,36 @@ Built-in defaults (`include/default-payloads.h`): GPS position (fPort 15, 18 byt
 battery (17, off), system and link (18, off), and the Tasmota nodes TRACER (12), METER (13, off),
 CO2 (14) and COOLBOX (16).
 
+### Sensor detection
+
+The node suggests fields from the messages on its broker (web UI > Payloads > Detected sensors,
+`GET /api/payloads/suggestions`): every numeric value of a JSON message that no definition uses
+yet, grouped by topic, with a field name, a type and scale and the last value seen:
+
+```json
+{ "source": { "type": "mqtt", "topic": "tele/plug/SENSOR" }, "uptimeMs": 88000,
+  "fields": [
+    { "name": "energyTotal", "path": "ENERGY.Total", "type": "u32", "scale": 1000, "value": 1234.567, "kind": "energy" },
+    { "name": "temperature", "path": "BME280.Temperature", "type": "i16", "scale": 10, "value": 21.4, "kind": "temperature" } ] }
+```
+
+`source` and `fields` are in the format of the definitions; "Add" in the web UI puts them into
+the definition of that topic (or a new one), to be checked and saved. Tasmota `STATUS` answers
+get their `root` (`StatusSNS`). Known quantities (by key, Tasmota naming) get a fixed type:
+temperature and dew point `i16` ×10, humidity and pressure `u16` ×10, energy totals `u32` ×1000
+(kWh as Wh), power `i32` ×10, voltage `u16` ×100, current `i16` ×100, frequency `u16` ×100,
+power factor `i8` ×100, counters `u32`; a wider type if the values seen don't fit. Other values
+keep the decimals seen (max 3) in the smallest integer type with room for twice the range seen.
+Strings, booleans and `cmnd/` topics are ignored, and so are topics over 47 and paths over 39
+characters.
+
+Detection only runs while suggestions are being asked for (Payloads tab open): the first
+request starts it, so suggestions appear with the next messages (Tasmota: `TelePeriod`), and
+15 minutes after the last request it stops and frees its memory. It keeps no messages, only a
+fixed table of 8 topics and 40 values (~3 KB); when that is full, known quantities replace
+unknown ones and `overflow` is set. Logic: `include/sensor-detect.h`, host tests:
+`pio test -e native`.
+
 Pending payloads are sent one per uplink interval (Settings > LoRaWAN), the longest waiting
 first; uplinks queued by hand (web UI, API) go first.
 
@@ -241,7 +273,7 @@ them. When `uplinkQueue` is empty the RadioLib task takes the next pending paylo
 - [ ] Retry failed uplinks on temporary errors (they are dropped today).
 - [ ] Poll registered Tasmota nodes with `STATUS 8` on a schedule instead of relying on
       rules/teleperiod on each node.
-- [ ] Suggest payload definitions from messages seen on the broker (sensor detection).
+- [x] Suggest payload definitions from messages seen on the broker (sensor detection).
 - [ ] Push the generated formatter to TTN from the web UI (needs an API key on the device).
 - [ ] Minimum distance before a GPS uplink (`DISTANCE MOVED`).
 - [ ] Confirm downlinks at application level (RadioLib already ACKs confirmed downlinks).
