@@ -101,6 +101,10 @@ static void updateStats(int16_t state)
         s.fCntUp = node->getFCntUp();
         s.fCntDown = node->getAFCntDown() > node->getNFCntDown() ? node->getAFCntDown() : node->getNFCntDown();
     }
+    s.dutyCycle = node->dutyCycleMsPerHour();
+    s.lastAirtimeMs = node->getLastToA();
+    s.dutyWaitMs = node->timeUntilUplink();
+    s.dutyWaitAtMs = millis();
     taskENTER_CRITICAL(&statsMux);
     stats = s;
     taskEXIT_CRITICAL(&statsMux);
@@ -249,6 +253,9 @@ static int16_t setupNode()
     state = node->beginABP(devAddr, NULL, NULL, nwkSKey, appSKey);
 #endif
     node->scanGuardA = LORAWAN_SCAN_GUARD_A;
+    // Enforce the region's duty cycle (EU868: 1 %; no effect in regions without one): RadioLib
+    // then refuses an uplink or join request until the airtime of the last one fits the budget.
+    node->setDutyCycle(true);
     node->setCallbackStorePersistence(storePersistCb);
     node->setCallbackRestorePersistence(restorePersistCb);
     node->setCallbackStoreSession(storeSessionCb);
@@ -324,18 +331,15 @@ static bool activate(uint32_t attempt)
 // Returns the RadioLib state: >= 0 sent (> 0: downlink in that Rx window), < 0 failed.
 static int16_t sendUplink(const linkMessage *msg)
 {
-    // Respect the regional duty cycle (RadioLib tracks the airtime).
+    // Not while the duty cycle forbids it (RadioLib tracks the airtime), and not on a session
+    // that is about to be dropped: a temporary error, so the uplink is retried later.
     RadioLibTime_t wait = node->timeUntilUplink();
-    if (wait > 0)
+    if (wait > 0 || rejoinRequested)
     {
-        Serial.printf("[LoRaWAN] duty cycle: waiting %lu ms\n", (unsigned long)wait);
-        interruptibleDelay(wait);
-    }
-    if (rejoinRequested)
-    {
-        // Not on the session that is about to be dropped: a temporary error, so the uplink
-        // is retried after the rejoin.
-        Serial.println(F("[LoRaWAN] rejoin requested: uplink deferred"));
+        if (wait > 0)
+            Serial.printf("[LoRaWAN] duty cycle: uplink deferred, next one allowed in %lu s\n", (unsigned long)(wait / 1000 + 1));
+        else
+            Serial.println(F("[LoRaWAN] rejoin requested: uplink deferred"));
         return RADIOLIB_ERR_UPLINK_UNAVAILABLE;
     }
 
@@ -548,6 +552,7 @@ void radioLibTask(void *parameter)
         {
             if (node->isActivated())
                 node->clearSession(); // server forgot us: rejoin, keep the nonce counters
+            interruptibleDelay(node->timeUntilUplink()); // duty cycle: a join request counts too
             if (!activate(attempt++))
             {
                 // 1% duty cycle: wait at least 100x the airtime of the join request just sent
@@ -564,13 +569,16 @@ void radioLibTask(void *parameter)
         }
 
         // Manual uplinks (web UI/API) first, then a due retry, then the payload that has
-        // waited longest. A fresh message replaces a retry on its fPort (newest wins).
+        // waited longest. A fresh payload message replaces a retry on its fPort (newest wins);
+        // a manual uplink stays queued while it would replace one (uplinkRetry.room()).
         static UplinkRetryEntry entry; // static: ~230 bytes, the task's stack stays small
-        linkMessage *msg;
-        if (xQueueReceive(uplinkQueue, &msg, pdMS_TO_TICKS(1000)) != pdTRUE)
+        linkMessage *msg = nullptr;
+        bool held = xQueuePeek(uplinkQueue, &msg, pdMS_TO_TICKS(1000)) == pdTRUE && !uplinkRetry.room(msg->fport);
+        if (held || xQueueReceive(uplinkQueue, &msg, 0) != pdTRUE)
         {
             msg = nullptr;
-            if (uplinkRetry.takeDue(millis(), entry))
+            // No retry while the duty cycle forbids an uplink: it would only use up a retry.
+            if (node->timeUntilUplink() == 0 && uplinkRetry.takeDue(millis(), entry))
             {
                 if (payloadsPendingOnPort(entry.fPort))
                 {
@@ -585,7 +593,11 @@ void radioLibTask(void *parameter)
                 updateRetryStats(); // takeDue() may have dropped expired retries
                 msg = payloadsTakeUplink();
                 if (!msg)
+                {
+                    if (held)
+                        vTaskDelay(pdMS_TO_TICKS(1000)); // the queue is not empty: no wait above
                     continue;
+                }
             }
         }
         if (msg)
@@ -600,10 +612,13 @@ void radioLibTask(void *parameter)
         }
 
         linkMessage view = {entry.fPort, entry.data, entry.length};
-        trackUplink(entry, sendUplink(&view));
+        state = sendUplink(&view);
+        trackUplink(entry, state);
 
-        // At most one uplink per configured interval (TTN fair use / duty cycle).
-        interruptibleDelay(nodeConfig.uplinkIntervalS * 1000UL);
+        // At most one uplink per configured interval (TTN fair use); the duty cycle may ask
+        // for more. Nothing went out when the uplink was deferred.
+        if (state != RADIOLIB_ERR_UPLINK_UNAVAILABLE)
+            interruptibleDelay(nodeConfig.uplinkIntervalS * 1000UL);
     }
 }
 

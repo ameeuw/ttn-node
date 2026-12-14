@@ -97,6 +97,11 @@ void loraStatusJson(JsonObject out)
     queue["uplink"] = uxQueueMessagesWaiting(uplinkQueue);
     queue["downlink"] = uxQueueMessagesWaiting(downlinkQueue);
 
+    JsonObject duty = out.createNestedObject("dutyCycle");
+    duty["msPerHour"] = st.dutyCycle; // airtime budget; 0 = no limit in this region
+    duty["lastAirtimeMs"] = st.lastAirtimeMs;
+    duty["waitMs"] = remainingMs(st.dutyWaitMs, st.dutyWaitAtMs, millis()); // until the next uplink is allowed
+
     JsonObject retry = out.createNestedObject("retry");
     retry["maxRetries"] = LORAWAN_UPLINK_RETRIES; // 0 = off
     retry["maxAgeS"] = LORAWAN_UPLINK_RETRY_MAX_AGE_SECONDS;

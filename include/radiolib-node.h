@@ -28,6 +28,9 @@ class Node : public LoRaWANNode
 public:
     using LoRaWANNode::LoRaWANNode;
     void saveSessionAfterJoin() { saveSessionBuffer(); }
+    // Airtime budget in ms per hour as enforced by setDutyCycle(): the region's limit or less
+    // (DutyCycleReq from the network); 0 = no limit.
+    uint32_t dutyCycleMsPerHour() { return dutyCycle; }
 };
 
 // - The LoRaWAN stack waits for RxDone/RxTimeout on the module's IRQ pin only (DIO0), but
@@ -189,6 +192,11 @@ struct LoraStats
     uint8_t linkGateways;      // number of gateways that received the check
     uint8_t linkFailures;      // unanswered checks in a row
     uint16_t uplinksSinceCheck;
+    // Duty cycle (RadioLib): after an uplink the node stays silent until its airtime fits the budget
+    uint32_t dutyCycle;        // airtime budget, ms per hour; 0 = no limit in this region
+    uint32_t lastAirtimeMs;    // of the last uplink or join request
+    uint32_t dutyWaitMs;       // wait until the next uplink is allowed, measured at dutyWaitAtMs
+    uint32_t dutyWaitAtMs;     // millis()
     // Uplink retries (uplink-retry.h)
     uint8_t retryPending;      // failed uplinks waiting for a retry
     UplinkRetryStats retry;
