@@ -459,6 +459,7 @@ window.app = () => ({
   loraCards() {
     const l = this.lora;
     if (!l.fCnt) return [];
+    const waiting = (l.queue?.uplink ?? 0) + (l.retry?.pending ?? 0); // manual uplinks and retries
     return [
       { label: "Session", value: l.joined ? "joined" : l.running ? "not joined" : "LoRaWAN off", hint: l.joined ? `DevAddr ${l.devAddr}` : `${l.joinAttempts} join attempts` },
       { label: "Data rate", value: l.dataRate !== null ? `DR${l.dataRate}` : "-", hint: l.dataRate !== null ? DR[l.dataRate] : "" },
@@ -468,7 +469,7 @@ window.app = () => ({
       {
         label: "Duty cycle",
         value: !l.dutyCycle?.msPerHour ? "no limit" : l.dutyCycle.waitMs ? `wait ${duration(l.dutyCycle.waitMs)}` : "free",
-        hint: !l.dutyCycle?.msPerHour ? "" : `limit ${(l.dutyCycle.msPerHour / 36000).toFixed(2)} %, last airtime ${l.dutyCycle.lastAirtimeMs} ms${l.retry?.pending ? `, ${l.retry.pending} uplinks waiting` : ""}`,
+        hint: !l.dutyCycle?.msPerHour ? "" : `limit ${(l.dutyCycle.msPerHour / 36000).toFixed(2)} %, last airtime ${l.dutyCycle.lastAirtimeMs} ms${waiting ? `, ${waiting} uplink${waiting == 1 ? "" : "s"} waiting` : ""}`,
       },
       { label: "Last status", value: `${l.lastState}`, hint: STATUS[l.lastState] || "" },
       { label: "Activation", value: this.config.lora?.version ? `OTAA ${this.config.lora.version}` : "-", hint: this.config.lora ? `DevEUI ${this.config.lora.devEui}` : "" },

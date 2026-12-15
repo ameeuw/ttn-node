@@ -110,8 +110,9 @@ extern Display_t &display;
 #define LORAWAN_JOIN_RETRY_MIN_SECONDS 30
 #endif
 
-// Retries of uplinks that failed for a temporary reason (duty cycle, radio busy, TX timeout;
-// see uplink-retry.h). Every attempt still waits the uplink interval. 0 retries = off.
+// Retries of uplinks that failed for a temporary reason (radio busy, TX timeout; see
+// uplink-retry.h). Every attempt still waits the uplink interval. 0 retries = off: a failed
+// send is not repeated (waiting for the duty cycle is not a failure and drops nothing).
 #ifndef LORAWAN_UPLINK_RETRIES
 #define LORAWAN_UPLINK_RETRIES 3
 #endif

@@ -174,6 +174,217 @@ void test_disabled()
     TEST_ASSERT_EQUAL(0, r.pending());
 }
 
+// ---------------------------------------------------------------------------
+// nextUplink(): what the LoRaWAN task sends next. FakeNode stands for RadioLib (duty cycle:
+// silent for `dutyMs` after a transmission), Sources for uplinkQueue and the payloads.
+// ---------------------------------------------------------------------------
+struct Sources
+{
+    UplinkRetryEntry manual[8];
+    uint8_t manualCount = 0;
+    bool hasPayload = false;
+    UplinkRetryEntry payload; // the pending message of one payload definition
+
+    void queueManual(uint8_t fPort, uint8_t byte) { manual[manualCount++] = fresh(fPort, byte); }
+    void storePayload(uint8_t fPort, uint8_t byte) // a newer message replaces the waiting one
+    {
+        payload = fresh(fPort, byte);
+        hasPayload = true;
+    }
+
+    bool peekManual(uint8_t &fPort)
+    {
+        if (!manualCount)
+            return false;
+        fPort = manual[0].fPort;
+        return true;
+    }
+    bool takeManual(UplinkRetryEntry &out)
+    {
+        if (!manualCount)
+            return false;
+        out = manual[0];
+        manualCount--;
+        for (uint8_t i = 0; i < manualCount; i++)
+            manual[i] = manual[i + 1];
+        return true;
+    }
+    bool payloadPending(uint8_t fPort) { return hasPayload && payload.fPort == fPort; }
+    bool takePayload(UplinkRetryEntry &out)
+    {
+        if (!hasPayload)
+            return false;
+        out = payload;
+        hasPayload = false;
+        return true;
+    }
+};
+
+struct FakeNode
+{
+    uint32_t dutyMs;         // silence after each transmission
+    uint32_t freeAtMs = 0;
+    uint8_t sentBytes[16];   // first byte of every transmitted uplink
+    uint32_t sentAtMs[16];
+    uint8_t sentCount = 0;
+
+    uint32_t timeUntilUplink(uint32_t now) const { return (int32_t)(freeAtMs - now) > 0 ? freeAtMs - now : 0; }
+    int16_t send(const UplinkRetryEntry &e, uint32_t now)
+    {
+        if (timeUntilUplink(now))
+            return RADIOLIB_ERR_UPLINK_UNAVAILABLE;
+        sentBytes[sentCount] = e.data[0];
+        sentAtMs[sentCount++] = now;
+        freeAtMs = now + dutyMs;
+        return RADIOLIB_ERR_NONE;
+    }
+};
+
+// One round of the task's loop at `now`; returns what was picked.
+template <uint8_t SLOTS>
+static UplinkSource step(UplinkRetry<SLOTS> &r, Sources &q, FakeNode &node, uint32_t now)
+{
+    UplinkRetryEntry e;
+    UplinkSource source = nextUplink(r, q, now, node.timeUntilUplink(now), e);
+    if (source == UPLINK_NONE)
+        return source;
+    int16_t state = node.send(e, now);
+    if (state >= RADIOLIB_ERR_NONE)
+        r.sent(e);
+    else
+        r.failed(e, state, now, node.timeUntilUplink(now));
+    return source;
+}
+
+// Retries off, a burst of three manual uplinks, duty-cycle wait 50 s: all three go out, 50 s
+// apart. (Before, the second was attempted at once, deferred and dropped, and so was the third.)
+void test_retries_off_burst_waits_for_duty_cycle()
+{
+    UplinkRetryConfig off = CFG;
+    off.maxRetries = 0;
+    UplinkRetry<4> r(off);
+    Sources q;
+    FakeNode node = {50000};
+    q.queueManual(1, 1);
+    q.queueManual(1, 2);
+    q.queueManual(1, 3);
+    for (uint32_t now = 0; now <= 120000; now += 1000) // the task looks once per second
+        step(r, q, node, now);
+    TEST_ASSERT_EQUAL(3, node.sentCount);
+    TEST_ASSERT_EQUAL_UINT8(1, node.sentBytes[0]);
+    TEST_ASSERT_EQUAL_UINT8(2, node.sentBytes[1]);
+    TEST_ASSERT_EQUAL_UINT8(3, node.sentBytes[2]);
+    TEST_ASSERT_EQUAL_UINT32(0, node.sentAtMs[0]);
+    TEST_ASSERT_EQUAL_UINT32(50000, node.sentAtMs[1]);
+    TEST_ASSERT_EQUAL_UINT32(100000, node.sentAtMs[2]);
+    TEST_ASSERT_EQUAL(0, q.manualCount);
+    TEST_ASSERT_EQUAL(0, r.stats().dropped);
+    TEST_ASSERT_EQUAL(0, r.stats().queued); // waiting is not a failed attempt
+}
+
+// Retries off still means: a send that really failed is not repeated.
+void test_retries_off_failed_send_is_dropped()
+{
+    UplinkRetryConfig off = CFG;
+    off.maxRetries = 0;
+    UplinkRetry<4> r(off);
+    Sources q;
+    UplinkRetryEntry e;
+    q.queueManual(1, 1);
+    TEST_ASSERT_EQUAL(UPLINK_MANUAL, nextUplink(r, q, 0, 0, e));
+    TEST_ASSERT_FALSE(r.failed(e, RADIOLIB_ERR_TX_TIMEOUT, 0, 0));
+    TEST_ASSERT_EQUAL(1, r.stats().dropped);
+    TEST_ASSERT_EQUAL(UPLINK_NONE, nextUplink(r, q, 1000, 0, e));
+}
+
+// Nothing is taken while the duty cycle forbids an uplink: not a manual uplink, not a due
+// retry (it would use up a retry), not a payload message.
+void test_nothing_taken_during_duty_cycle_wait()
+{
+    UplinkRetry<4> r(CFG);
+    Sources q;
+    UplinkRetryEntry e;
+    r.failed(fresh(10, 9), RADIOLIB_ERR_TX_TIMEOUT, 0, 0); // due at 30 s
+    q.queueManual(1, 1);
+    q.storePayload(12, 5);
+    TEST_ASSERT_EQUAL(UPLINK_NONE, nextUplink(r, q, 40000, 20000, e));
+    TEST_ASSERT_EQUAL(1, q.manualCount);
+    TEST_ASSERT_TRUE(q.hasPayload);
+    TEST_ASSERT_EQUAL(1, r.pending());
+    TEST_ASSERT_EQUAL(0, r.stats().retried);
+    // the wait is over: manual first, then the retry, then the payload
+    TEST_ASSERT_EQUAL(UPLINK_MANUAL, nextUplink(r, q, 60000, 0, e));
+    TEST_ASSERT_EQUAL_UINT8(1, e.fPort);
+    TEST_ASSERT_EQUAL(UPLINK_RETRY, nextUplink(r, q, 60000, 0, e));
+    TEST_ASSERT_EQUAL_UINT8(10, e.fPort);
+    TEST_ASSERT_EQUAL(1, e.failures);
+    TEST_ASSERT_EQUAL(UPLINK_PAYLOAD, nextUplink(r, q, 60000, 0, e));
+    TEST_ASSERT_EQUAL_UINT8(12, e.fPort);
+    TEST_ASSERT_EQUAL(0, e.failures);
+    TEST_ASSERT_EQUAL(UPLINK_NONE, nextUplink(r, q, 60000, 0, e));
+}
+
+// A payload source faster than the duty cycle (a message every 10 s, wait 50 s): each uplink
+// carries the newest message, the older ones are replaced while they wait, none goes out twice.
+void test_payload_newest_wins_during_duty_cycle_wait()
+{
+    UplinkRetry<4> r(CFG);
+    Sources q;
+    FakeNode node = {50000};
+    for (uint32_t now = 0; now <= 100000; now += 1000)
+    {
+        if (now % 10000 == 0)
+            q.storePayload(12, 1 + now / 10000); // messages 1..11
+        step(r, q, node, now);
+    }
+    TEST_ASSERT_EQUAL(3, node.sentCount);
+    TEST_ASSERT_EQUAL_UINT8(1, node.sentBytes[0]);  // at 0 s
+    TEST_ASSERT_EQUAL_UINT8(6, node.sentBytes[1]);  // at 50 s: the message of 50 s, not 2..5
+    TEST_ASSERT_EQUAL_UINT8(11, node.sentBytes[2]); // at 100 s
+    TEST_ASSERT_FALSE(q.hasPayload);
+    TEST_ASSERT_EQUAL(0, r.pending());
+    TEST_ASSERT_EQUAL(0, r.stats().dropped);
+}
+
+// A manual uplink stays queued while a retry waits on its fPort; other sources go on.
+void test_manual_held_while_retry_waits_on_its_fport()
+{
+    UplinkRetry<4> r(CFG);
+    Sources q;
+    UplinkRetryEntry e;
+    r.failed(fresh(1, 9), RADIOLIB_ERR_TX_TIMEOUT, 0, 0); // due at 30 s
+    q.queueManual(1, 1);
+    q.storePayload(12, 5);
+    TEST_ASSERT_EQUAL(UPLINK_PAYLOAD, nextUplink(r, q, 1000, 0, e));
+    TEST_ASSERT_EQUAL(UPLINK_NONE, nextUplink(r, q, 2000, 0, e));
+    TEST_ASSERT_EQUAL(1, q.manualCount);
+    TEST_ASSERT_EQUAL(UPLINK_RETRY, nextUplink(r, q, 30000, 0, e));
+    TEST_ASSERT_EQUAL_UINT8(9, e.data[0]);
+    TEST_ASSERT_EQUAL(UPLINK_MANUAL, nextUplink(r, q, 30000, 0, e));
+    TEST_ASSERT_EQUAL_UINT8(1, e.data[0]);
+    TEST_ASSERT_EQUAL(0, r.stats().superseded);
+}
+
+// A fresh payload message replaces the retry of an older one on its fPort, due or not.
+void test_payload_replaces_retry_on_its_fport()
+{
+    UplinkRetry<4> r(CFG);
+    Sources q;
+    UplinkRetryEntry e;
+    r.failed(fresh(12, 1), RADIOLIB_ERR_TX_TIMEOUT, 0, 0);
+    q.storePayload(12, 2);
+    TEST_ASSERT_EQUAL(UPLINK_PAYLOAD, nextUplink(r, q, 1000, 0, e)); // retry not due yet
+    TEST_ASSERT_EQUAL_UINT8(2, e.data[0]);
+    TEST_ASSERT_EQUAL(0, r.pending());
+    r.failed(e, RADIOLIB_ERR_TX_TIMEOUT, 1000, 0);
+    q.storePayload(12, 3);
+    TEST_ASSERT_EQUAL(UPLINK_PAYLOAD, nextUplink(r, q, 40000, 0, e)); // retry due: discarded
+    TEST_ASSERT_EQUAL_UINT8(3, e.data[0]);
+    TEST_ASSERT_EQUAL(0, r.pending());
+    TEST_ASSERT_EQUAL(2, r.stats().superseded);
+    TEST_ASSERT_EQUAL(UPLINK_NONE, nextUplink(r, q, 40000, 0, e));
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -189,5 +400,11 @@ int main()
     RUN_TEST(test_full_evicts_oldest);
     RUN_TEST(test_millis_wraparound);
     RUN_TEST(test_disabled);
+    RUN_TEST(test_retries_off_burst_waits_for_duty_cycle);
+    RUN_TEST(test_retries_off_failed_send_is_dropped);
+    RUN_TEST(test_nothing_taken_during_duty_cycle_wait);
+    RUN_TEST(test_payload_newest_wins_during_duty_cycle_wait);
+    RUN_TEST(test_manual_held_while_retry_waits_on_its_fport);
+    RUN_TEST(test_payload_replaces_retry_on_its_fport);
     return UNITY_END();
 }

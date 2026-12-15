@@ -192,10 +192,11 @@ airtime T the node stays silent for 127 × T: about 8 s after a short SF7 uplink
 115 bytes at SF9, 2.5 to 6 min at SF12. Up to SF9 that is mostly less than the uplink interval,
 so nothing changes; above, the interval alone no longer decides when an uplink goes out.
 
-- An uplink that comes too early is not sent: it is deferred as a retry
-  ([Uplink retries](#uplink-retries)) that is due when the duty cycle allows. Retries are only
-  handed out then, so waiting uses up no retry. With retries off (`LORAWAN_UPLINK_RETRIES` 0)
-  such an uplink is dropped.
+- An uplink that comes too early waits: while the duty cycle forbids an uplink the node takes
+  nothing to send. Manual uplinks stay queued, a payload keeps its newest message and retries
+  stay in their slots; after the wait they go out in the usual order, one per uplink interval.
+- Waiting is not a failed attempt: it uses up no retry and nothing is dropped, also with
+  retries off (`LORAWAN_UPLINK_RETRIES` 0 only means that a send that failed is not repeated).
 - A join waits for the duty cycle as well.
 - RadioLib counts all channels together (stricter than the EU868 sub-bands) and keeps the
   state in RAM: after a reboot the first uplink is not held back.
@@ -210,7 +211,7 @@ An uplink that fails for a temporary reason is kept and sent again later
 
 | Error (RadioLib) | |
 |---|---|
-| duty cycle (`UPLINK_UNAVAILABLE`), no free channel (`NO_CHANNEL_AVAILABLE`), TX timeout, radio busy (`SPI_CMD_TIMEOUT`/`FAILED`), rejoin requested while the uplink waited | retried |
+| TX timeout, radio busy (`SPI_CMD_TIMEOUT`/`FAILED`), rejoin requested just before the uplink, refused by RadioLib for the duty cycle (`UPLINK_UNAVAILABLE`, `NO_CHANNEL_AVAILABLE`; normally the node waits instead, see [Duty cycle](#duty-cycle)) | retried |
 | payload too long or invalid fPort for the data rate, not joined, dwell time | dropped |
 | any error after the transmission (Rx windows, MIC, downlink) | not retried: the uplink went out |
 
@@ -221,17 +222,18 @@ An uplink that fails for a temporary reason is kept and sent again later
 - 4 slots, one per fPort (`LORAWAN_UPLINK_RETRY_SLOTS`, ~230 bytes each): newest wins, a newer
   message of the same payload replaces the waiting one; with all slots in use the oldest is
   dropped. Manual uplinks replace nothing: one stays queued while a retry waits on its fPort or
-  all slots are in use, so a burst that runs into the duty cycle arrives completely.
+  all slots are in use, so a burst loses none to the retry of another.
 - Retries take turns with the other uplinks (manual uplinks, then due retries, then pending
   payloads) and are paced like them: one uplink per uplink interval, so retries add no airtime
-  beyond the fair-use budget. A deferred uplink (duty cycle, rejoin) sent nothing and does not
+  beyond the fair-use budget. An uplink deferred by a rejoin request sent nothing and does not
   start that interval.
 - `GET /api/status/lora` → `retry: {maxRetries, maxAgeS, pending, queued, retried, succeeded,
   superseded, dropped}` (counters since boot); events `uplink_retry` (state = retry number) and
   `uplink_dropped`.
 
-Unit tests of the retry logic on the host: `pio test -e native` (`test/test_uplink_retry`; the
-`native` env only runs tests, `pio run -e native` has nothing to build).
+Unit tests of the retry logic and of the choice of the next uplink on the host:
+`pio test -e native` (`test/test_uplink_retry`; the `native` env only runs tests,
+`pio run -e native` has nothing to build).
 
 ## Uplink payloads
 
@@ -287,7 +289,8 @@ every change). Tests: `cd payload-formatters && npm test`. The firmware encoder
 
 `uplinkQueue` (manual uplinks) / `downlinkQueue` carry `linkMessage *`; the consumer frees
 them. When `uplinkQueue` is empty the RadioLib task sends a due retry, else takes the next
-pending payload (`payloadsTakeUplink`).
+pending payload (`payloadsTakeUplink`); it takes nothing while the duty cycle forbids an uplink
+(`nextUplink` in `include/uplink-retry.h`).
 
 ## Open todos
 
