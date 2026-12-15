@@ -636,8 +636,13 @@ void radioLibTask(void *parameter)
             Serial.printf("[LoRaWAN] retrying fPort %u (retry %u)\n", entry.fPort, entry.failures);
 
         linkMessage view = {entry.fPort, entry.data, entry.length};
+        RadioLibTime_t lastEnd = node->uplinkEndMs();
         state = sendUplink(&view);
         trackUplink(entry, state);
+        // Only now the payload counts as sent (its lastUplink, minInterval); a failed attempt
+        // that is kept for a retry gets here again when the retry went out.
+        if (entry.source == UPLINK_PAYLOAD && uplinkWentOut(state, node->uplinkEndMs() != lastEnd))
+            payloadsUplinkSent(entry.fPort);
 
         // At most one uplink per configured interval (TTN fair use); the duty cycle may ask
         // for more (waited for above). Nothing went out when the uplink was deferred (rejoin).

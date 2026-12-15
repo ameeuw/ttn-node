@@ -31,6 +31,9 @@ public:
     // Airtime budget in ms per hour as enforced by setDutyCycle(): the region's limit or less
     // (DutyCycleReq from the network); 0 = no limit.
     uint32_t dutyCycleMsPerHour() { return dutyCycle; }
+    // millis() at the end of the last transmission; it changes with every uplink that the
+    // radio started, whatever sendReceive() returns afterwards.
+    RadioLibTime_t uplinkEndMs() { return tUplinkEnd; }
 };
 
 // - The LoRaWAN stack waits for RxDone/RxTimeout on the module's IRQ pin only (DIO0), but

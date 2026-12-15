@@ -231,9 +231,9 @@ An uplink that fails for a temporary reason is kept and sent again later
   superseded, dropped}` (counters since boot); events `uplink_retry` (state = retry number) and
   `uplink_dropped`.
 
-Unit tests of the retry logic and of the choice of the next uplink on the host:
-`pio test -e native` (`test/test_uplink_retry`; the `native` env only runs tests,
-`pio run -e native` has nothing to build).
+Unit tests on the host: `pio test -e native` (`test/test_uplink_retry`: retries and the choice
+of the next uplink; `test/test_payload_uplink`: when a payload counts as sent; the `native`
+env only runs tests, `pio run -e native` has nothing to build).
 
 ## Uplink payloads
 
@@ -270,7 +270,10 @@ CO2 (14) and COOLBOX (16).
 
 Pending payloads are sent one per uplink interval (Settings > LoRaWAN), the longest waiting
 first; uplinks queued by hand (web UI, API) go first. A failed uplink is retried on temporary
-errors ([Uplink retries](#uplink-retries)).
+errors ([Uplink retries](#uplink-retries)). A message that has to wait (uplink interval,
+[duty cycle](#duty-cycle)) stays pending and is replaced by a newer one. A payload counts as
+sent when its uplink went on air: only then `/api/status/payloads` shows a `lastUplink` and
+`minInterval` starts (`include/payload-uplink.h`).
 
 The codec (`payload-formatters/src/codec.js`) decodes uplinks in the web UI and generates the
 TTN uplink formatter (web UI > Payloads > TTN formatter; paste it into the TTN console after

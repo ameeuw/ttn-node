@@ -385,6 +385,36 @@ void test_payload_replaces_retry_on_its_fport()
     TEST_ASSERT_EQUAL(UPLINK_NONE, nextUplink(r, q, 40000, 0, e));
 }
 
+// A payload uplink that failed keeps its origin in the retry slot, so the task can tell the
+// payload when the retry went out.
+void test_source_kept_for_retry()
+{
+    UplinkRetry<4> r(CFG);
+    Sources q;
+    UplinkRetryEntry e;
+    q.storePayload(12, 5);
+    TEST_ASSERT_EQUAL(UPLINK_PAYLOAD, nextUplink(r, q, 0, 0, e));
+    TEST_ASSERT_EQUAL(UPLINK_PAYLOAD, e.source);
+    TEST_ASSERT_TRUE(r.failed(e, RADIOLIB_ERR_TX_TIMEOUT, 0, 0));
+    q.queueManual(1, 1);
+    TEST_ASSERT_EQUAL(UPLINK_MANUAL, nextUplink(r, q, 30000, 0, e));
+    TEST_ASSERT_EQUAL(UPLINK_MANUAL, e.source);
+    TEST_ASSERT_EQUAL(UPLINK_RETRY, nextUplink(r, q, 30000, 0, e));
+    TEST_ASSERT_EQUAL(UPLINK_PAYLOAD, e.source);
+    TEST_ASSERT_EQUAL_UINT8(12, e.fPort);
+}
+
+void test_went_out()
+{
+    TEST_ASSERT_TRUE(uplinkWentOut(RADIOLIB_ERR_NONE, true));
+    TEST_ASSERT_TRUE(uplinkWentOut(2, true));                                 // downlink in Rx2
+    TEST_ASSERT_TRUE(uplinkWentOut(RADIOLIB_ERR_NO_RX_WINDOW, true));         // error after TX
+    TEST_ASSERT_FALSE(uplinkWentOut(RADIOLIB_ERR_UPLINK_UNAVAILABLE, false)); // duty cycle, rejoin
+    TEST_ASSERT_FALSE(uplinkWentOut(RADIOLIB_ERR_PACKET_TOO_LONG, false));    // refused before TX
+    TEST_ASSERT_FALSE(uplinkWentOut(RADIOLIB_ERR_NETWORK_NOT_JOINED, false));
+    TEST_ASSERT_FALSE(uplinkWentOut(RADIOLIB_ERR_TX_TIMEOUT, true));          // TxDone missing: retried
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -406,5 +436,7 @@ int main()
     RUN_TEST(test_payload_newest_wins_during_duty_cycle_wait);
     RUN_TEST(test_manual_held_while_retry_waits_on_its_fport);
     RUN_TEST(test_payload_replaces_retry_on_its_fport);
+    RUN_TEST(test_source_kept_for_retry);
+    RUN_TEST(test_went_out);
     return UNITY_END();
 }
