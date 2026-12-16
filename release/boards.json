@@ -11,7 +11,7 @@
       "title": "LilyGO T-Beam 1W",
       "summary": "1 W amplifier",
       "notes": [
-        "Attach the LoRa antenna before powering or flashing the board. The firmware starts to transmit join requests right after the first boot, and transmitting without an antenna can destroy the 1 W amplifier.",
+        "Attach the LoRa antenna before you enter LoRaWAN keys. A freshly flashed board transmits nothing until keys are saved, but it starts to join after the next reboot, and transmitting without an antenna can destroy the 1 W amplifier. After an update that keeps the settings, the board transmits right after flashing.",
         "The board has native USB (no USB-UART chip). If the browser cannot connect, hold BOOT, press RESET, release BOOT and try again; press RESET once more after flashing."
       ],
       "image": "boards/tbeam-1w.webp",

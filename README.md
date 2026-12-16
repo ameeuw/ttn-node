@@ -132,8 +132,9 @@ By hand: `esptool --chip auto write-flash 0x0 ttn-node-<env>.factory.bin`.
 **No keys in the images.** Release builds always use `keyfiles/lorawan-keys_example.h`
 (all-zero LoRaWAN keys, no WiFi or admin password). After flashing, connect to the access point
 (`LUDWIG`, open), open http://192.168.4.1 and enter the keys of the TTN device under Settings;
-then set an access point and an admin password. Until keys are entered the node sends join
-requests with a DevEUI of all zeros, so the antenna must be attached (T-Beam 1W!).
+then set an access point and an admin password. Until keys are entered the node
+[transmits nothing](#without-keys); it joins after the reboot that follows saving the keys, so
+attach the antenna before that (T-Beam 1W!).
 
 **Erase or keep the settings.** All settings (LoRaWAN keys and session, WiFi, passwords, payload
 definitions) live in the NVS partition; the LittleFS partition holds only the web UI.
