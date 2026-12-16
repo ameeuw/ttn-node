@@ -30,7 +30,7 @@
 #define PAYLOADS_MAX 16
 #define PAYLOAD_MAX_FIELDS 32
 #define PAYLOAD_MAX_BYTES 222   // EU868 DR4-5; DR3: 115, DR0-2: 51
-#define PAYLOADS_MAX_JSON 6144  // stored definitions (compact JSON)
+#define PAYLOADS_MAX_JSON 6144  // stored definitions (compact JSON, bytes); a larger list is rejected
 #define PAYLOAD_MAX_INPUT 2048  // largest MQTT message considered (and kept for the UI)
 #define SUGGESTIONS_TIMEOUT_S 900 // sensor detection stops this long after the last request
 
@@ -38,8 +38,17 @@
 void payloadsInit();
 // {payloads: [...], limits: {...}, sources: [...], defaults: bool}
 void payloadsConfigJson(JsonObject out);
-// Validate, store and apply a complete list. False + error if invalid (nothing changes).
-bool payloadsSave(JsonArrayConst in, String &error);
+// Validate, store and apply a complete list. Anything but Ok: nothing changes (neither the
+// definitions in use nor the stored ones) and `error` says why.
+enum class PayloadsSaveResult
+{
+    Ok,
+    Invalid,       // a definition is invalid (HTTP 400)
+    TooLarge,      // more than PAYLOADS_MAX_JSON bytes to store (413)
+    NoMemory,      // not enough free heap right now (503)
+    StorageFailed, // NVS full or not writable (507)
+};
+PayloadsSaveResult payloadsSave(JsonArrayConst in, String &error);
 void payloadsResetDefaults();
 // Encode one (possibly unsaved) definition for the web UI. `input` = source data
 // (MQTT message or status document); null = the current data of that source.

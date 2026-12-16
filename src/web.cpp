@@ -2,6 +2,7 @@
 #include "auth-hash.h"
 #include "config.h"
 #include "status.h"
+#include "json-checked.h"
 #include <AsyncJson.h>
 #include <esp_random.h>
 #include <mbedtls/base64.h>
@@ -10,10 +11,17 @@ static AsyncWebServer server(80);
 static DNSServer dnsServer;
 static uint32_t rebootAtMs = 0; // 0 = no reboot scheduled
 
+// Out of heap: a constant answer that needs no JSON document and no String.
+static void sendNoMemory(AsyncWebServerRequest *request)
+{
+    request->send(503, "application/json", "{\"ok\":false,\"error\":\"not enough free memory, try again\"}");
+}
+
 static void sendJson(AsyncWebServerRequest *request, JsonDocument &doc, int code = 200)
 {
     String body;
-    serializeJson(doc, body);
+    if (!jsonToString(doc, body)) // the String could not grow: never send half a document
+        return sendNoMemory(request);
     request->send(code, "application/json", body);
 }
 
@@ -166,6 +174,8 @@ static void get(const char *uri, size_t docSize, std::function<void(JsonObject)>
     server.on(exact(uri), HTTP_GET, [docSize, fill](AsyncWebServerRequest *request)
               {
                   DynamicJsonDocument doc(docSize);
+                  if (doc.capacity() == 0) // not allocated: would answer 200 with "null"
+                      return sendNoMemory(request);
                   JsonObject root = doc.to<JsonObject>();
                   fill(root);
                   sendJson(request, doc);
@@ -275,9 +285,19 @@ void initWeb()
     postJson("/api/payloads", [](AsyncWebServerRequest *request, JsonVariant &json)
              {
                  String error;
-                 if (!payloadsSave(json["payloads"].as<JsonArrayConst>(), error))
+                 switch (payloadsSave(json["payloads"].as<JsonArrayConst>(), error))
+                 {
+                 case PayloadsSaveResult::Ok:
+                     return sendOk(request);
+                 case PayloadsSaveResult::Invalid:
                      return sendError(request, 400, error);
-                 sendOk(request);
+                 case PayloadsSaveResult::TooLarge:
+                     return sendError(request, 413, error);
+                 case PayloadsSaveResult::NoMemory:
+                     return sendError(request, 503, error);
+                 case PayloadsSaveResult::StorageFailed:
+                     return sendError(request, 507, error);
+                 }
              }, 24576);
     get("/api/payloads/suggestions", 12288, [](JsonObject o) { addEnvelope(o); payloadsSuggestionsJson(o); });
     post("/api/payloads/defaults", [](AsyncWebServerRequest *request)
@@ -305,8 +325,9 @@ void initWeb()
                  bool reboot = false;
                  if (!json.is<JsonObject>())
                      return sendError(request, 400, "expected a JSON object");
-                 if (!updateConfigFromJson(json.as<JsonObjectConst>(), error, reboot))
-                     return sendError(request, 400, error);
+                 bool storageError = false;
+                 if (!updateConfigFromJson(json.as<JsonObjectConst>(), error, reboot, &storageError))
+                     return sendError(request, storageError ? 507 : 400, error);
                  if (strlen(json["auth"]["password"] | "") == 0)
                      return sendOk(request, reboot);
                  // New password: all sessions were dropped; keep this browser logged in.
