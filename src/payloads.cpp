@@ -1,4 +1,5 @@
 #include "payloads.h"
+#include "payload-uplink.h"
 #include "default-payloads.h"
 #include "config.h"
 #include "status.h"
@@ -55,21 +56,20 @@ struct Def
 struct Runtime
 {
     uint16_t counter = 0;
-    bool sent = false; // handed to the LoRaWAN task at least once since boot
-    uint32_t lastUplinkMs = 0;
-    time_t lastUplinkTime = 0;
-    bool pending = false;
-    uint32_t pendingSinceMs = 0;
+    PayloadUplinkState up;     // pending / taken / transmitted (payload-uplink.h)
+    time_t lastUplinkTime = 0; // of up.lastUplinkMs
     uint8_t data[PAYLOAD_MAX_BYTES];
     uint8_t length = 0;
     uint32_t lastInputMs = 0;
     String lastTopic;
     String lastInput; // last MQTT message (for the web UI)
     String note;      // why nothing is sent / last problem
-    // gps source, minimum distance (gps-move.h): position in the pending message and the
-    // last one handed to the LoRaWAN task (since boot)
+    // gps source, minimum distance (gps-move.h): position in the pending message, in the one
+    // the LoRaWAN task took, and in the last one that went on air (since boot)
     bool posPending = false;
     double pendingLat = 0, pendingLng = 0;
+    bool posTaken = false;
+    double takenLat = 0, takenLng = 0;
     bool posSent = false;
     double sentLat = 0, sentLng = 0;
 };
@@ -215,8 +215,10 @@ static bool parseDef(JsonObjectConst o, Def &d, String &error, String where)
         d.size += TYPES[t].size;
         d.fields.push_back(field);
     }
-    if (d.size > PAYLOAD_MAX_BYTES)
-        return fail(error, where + ": " + String(d.size) + " bytes, max " + String(PAYLOAD_MAX_BYTES));
+    size_t maxBytes = loraMaxPayloadBytes();
+    if (d.size > maxBytes)
+        return fail(error, where + ": " + String(d.size) + " bytes, max " + String(maxBytes) +
+                               (nodeConfig.singleChannel ? " on a single-channel network" : ""));
     return true;
 }
 
@@ -432,12 +434,15 @@ static void apply(std::vector<Def> &defs, bool defaults)
                 continue;
             // keep history and counter; a pending message of the old definition is dropped
             p.rt.counter = old.rt.counter;
-            p.rt.sent = old.rt.sent;
-            p.rt.lastUplinkMs = old.rt.lastUplinkMs;
+            p.rt.up = old.rt.up;
+            p.rt.up.pending = false;
             p.rt.lastUplinkTime = old.rt.lastUplinkTime;
             p.rt.lastInputMs = old.rt.lastInputMs;
             p.rt.lastTopic = old.rt.lastTopic;
             p.rt.lastInput = old.rt.lastInput;
+            p.rt.posTaken = old.rt.posTaken; // an uplink of the old definition may still be on its way
+            p.rt.takenLat = old.rt.takenLat;
+            p.rt.takenLng = old.rt.takenLng;
             p.rt.posSent = old.rt.posSent;
             p.rt.sentLat = old.rt.sentLat;
             p.rt.sentLng = old.rt.sentLng;
@@ -563,7 +568,8 @@ void payloadsConfigJson(JsonObject out)
     JsonObject limits = out.createNestedObject("limits");
     limits["maxPayloads"] = PAYLOADS_MAX;
     limits["maxFields"] = PAYLOAD_MAX_FIELDS;
-    limits["maxBytes"] = PAYLOAD_MAX_BYTES;
+    limits["maxBytes"] = loraMaxPayloadBytes(); // single-channel network: its DR's limit
+    limits["singleChannel"] = nodeConfig.singleChannel;
     limits["maxStoredBytes"] = PAYLOADS_MAX_JSON;
     limits["maxMqttMessage"] = PAYLOAD_MAX_INPUT;
     JsonObject sources = out.createNestedObject("sources");
@@ -590,7 +596,7 @@ void payloadsStatusJson(JsonObject parent)
         o["source"] = SOURCE_NAMES[p.def.source];
         o["size"] = p.def.size;
         o["counter"] = p.rt.counter;
-        o["pending"] = p.rt.pending;
+        o["pending"] = p.rt.up.pending;
         if (p.rt.lastInputMs)
         {
             JsonObject in = o.createNestedObject("lastInput");
@@ -599,22 +605,16 @@ void payloadsStatusJson(JsonObject parent)
         }
         else
             o["lastInput"] = nullptr;
-        if (p.rt.sent)
+        if (p.rt.up.sent) // transmitted, not only handed to the LoRaWAN task
         {
             JsonObject up = o.createNestedObject("lastUplink");
-            up["uptimeMs"] = p.rt.lastUplinkMs;
+            up["uptimeMs"] = p.rt.up.lastUplinkMs;
             addTime(up, "time", p.rt.lastUplinkTime);
         }
         else
             o["lastUplink"] = nullptr;
         // seconds until the next uplink may be queued (mqtt: rate limit)
-        if (p.rt.sent && p.def.intervalS)
-        {
-            uint32_t elapsed = (now - p.rt.lastUplinkMs) / 1000;
-            o["nextInS"] = elapsed >= p.def.intervalS ? 0 : p.def.intervalS - elapsed;
-        }
-        else
-            o["nextInS"] = 0;
+        o["nextInS"] = p.rt.up.nextInS(now, p.def.intervalS, p.def.source == SRC_MQTT);
         if (p.rt.note.length())
             o["note"] = p.rt.note;
         else
@@ -630,9 +630,7 @@ static void storePending(Payload &p, JsonVariantConst input)
 {
     Context ctx = {(uint32_t)deviceTimeOrZero(), ++p.rt.counter, millis() / 1000};
     p.rt.length = encode(p.def, applyRoot(p.def, input), ctx, p.rt.data, JsonObject());
-    if (!p.rt.pending)
-        p.rt.pendingSinceMs = millis();
-    p.rt.pending = true; // a newer message replaces one that is still waiting
+    p.rt.up.store(millis()); // a newer message replaces one that is still waiting
     p.rt.note = "";
 }
 
@@ -681,9 +679,7 @@ void payloadsTick()
     for (size_t i = 0; i < payloads.size(); i++)
     {
         Payload &p = payloads[i];
-        if (!p.def.enabled || p.def.source == SRC_MQTT || p.rt.pending)
-            continue;
-        if (p.rt.sent && now - p.rt.lastUplinkMs < p.def.intervalS * 1000UL)
+        if (!p.def.enabled || p.def.source == SRC_MQTT || !p.rt.up.due(now, p.def.intervalS * 1000UL))
             continue;
         if (p.def.source == SRC_GPS)
         {
@@ -698,7 +694,7 @@ void payloadsTick()
             else
             {
                 float distanceM = p.rt.posSent ? gpsDistanceM(p.rt.sentLat, p.rt.sentLng, g.lat, g.lng) : NAN;
-                uint32_t silentS = p.rt.sent ? (now - p.rt.lastUplinkMs) / 1000 : UINT32_MAX;
+                uint32_t silentS = p.rt.up.sent ? (now - p.rt.up.lastUplinkMs) / 1000 : UINT32_MAX; // since it was on air
                 GpsUplinkReason r = gpsUplinkDecision(minDistanceM, maxSilenceS, p.rt.posSent, distanceM, g.hdop, silentS);
                 if (r == GPS_UPLINK_SKIP)
                 {
@@ -758,11 +754,11 @@ linkMessage *payloadsTakeUplink()
     Payload *best = nullptr;
     for (Payload &p : payloads)
     {
-        if (!p.rt.pending || !p.def.enabled)
+        if (!p.rt.up.pending || !p.def.enabled)
             continue;
-        if (p.def.source == SRC_MQTT && p.rt.sent && now - p.rt.lastUplinkMs < p.def.intervalS * 1000UL)
+        if (p.def.source == SRC_MQTT && p.rt.up.rateLimited(now, p.def.intervalS * 1000UL))
             continue; // rate limit; the newest message keeps waiting
-        if (!best || now - p.rt.pendingSinceMs > now - best->rt.pendingSinceMs)
+        if (!best || now - p.rt.up.pendingSinceMs > now - best->rt.up.pendingSinceMs)
             best = &p; // longest waiting first
     }
     linkMessage *msg = nullptr;
@@ -776,20 +772,12 @@ linkMessage *payloadsTakeUplink()
             msg->fport = best->def.fPort;
             msg->length = best->rt.length;
             msg->data = data;
-            best->rt.pending = false;
-            best->rt.sent = true;
-            best->rt.lastUplinkMs = now;
-            best->rt.lastUplinkTime = deviceTimeOrZero();
-            if (best->rt.posPending)
-            {
-                best->rt.posPending = false;
-                best->rt.posSent = true;
-                best->rt.sentLat = best->rt.pendingLat;
-                best->rt.sentLng = best->rt.pendingLng;
-#ifdef HAS_GPS
-                gpsSetSentPosition(best->rt.sentLat, best->rt.sentLng);
-#endif
-            }
+            best->rt.up.take(now); // not sent yet: payloadsUplinkSent() follows when it is
+            // the position goes with the message: it is the "last sent" one once it was on air
+            best->rt.posTaken = best->rt.posPending;
+            best->rt.posPending = false;
+            best->rt.takenLat = best->rt.pendingLat;
+            best->rt.takenLng = best->rt.pendingLng;
         }
         else
         {
@@ -800,6 +788,41 @@ linkMessage *payloadsTakeUplink()
     }
     xSemaphoreGive(lock);
     return msg;
+}
+
+bool payloadsPendingOnPort(uint8_t fPort)
+{
+    bool pending = false;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    for (const Payload &p : payloads)
+        if (p.def.enabled && p.rt.up.pending && p.def.fPort == fPort)
+            pending = true;
+    xSemaphoreGive(lock);
+    return pending;
+}
+
+void payloadsUplinkSent(uint8_t fPort)
+{
+    uint32_t now = millis();
+    time_t t = deviceTimeOrZero();
+    xSemaphoreTake(lock, portMAX_DELAY);
+    for (Payload &p : payloads)
+        if (p.def.fPort == fPort) // at most one: fPorts are unique
+        {
+            p.rt.up.transmitted(now);
+            p.rt.lastUplinkTime = t;
+            if (p.rt.posTaken) // gps source: distances are measured from this position now
+            {
+                p.rt.posTaken = false;
+                p.rt.posSent = true;
+                p.rt.sentLat = p.rt.takenLat;
+                p.rt.sentLng = p.rt.takenLng;
+#ifdef HAS_GPS
+                gpsSetSentPosition(p.rt.sentLat, p.rt.sentLng);
+#endif
+            }
+        }
+    xSemaphoreGive(lock);
 }
 
 // ---------------------------------------------------------------------------

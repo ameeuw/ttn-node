@@ -52,12 +52,12 @@ struct GpsStatus
     bool clockSynced;    // device clock was set from GPS
 };
 
-// Position of the last GPS payload handed to the LoRaWAN task (any gps payload)
+// Position of the last GPS payload that went on air (any gps payload)
 struct GpsSentPosition
 {
     bool valid;     // false = nothing sent since boot
     double lat, lng;
-    uint32_t ms;    // millis() when it was handed to the LoRaWAN task
+    uint32_t ms;    // millis() when it went on air
     time_t time;    // UTC, 0 = unknown
 };
 

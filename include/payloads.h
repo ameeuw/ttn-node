@@ -51,7 +51,15 @@ void payloadsStatusJson(JsonObject parent);
 void payloadsOnMqtt(const char *topic, const char *payload, size_t length);
 // Status task, once per second: encodes due gps/interval payloads.
 void payloadsTick();
-// LoRaWAN task: the next pending payload as a linkMessage (caller frees), or NULL.
+// LoRaWAN task: the next pending payload as a linkMessage (caller frees), or NULL. Only called
+// when the uplink can be sent now (not while the duty cycle forbids one), so a message that
+// has to wait stays pending and is replaced by a newer one.
 linkMessage *payloadsTakeUplink();
+// LoRaWAN task: the uplink taken for the payload on `fPort` went on air, at the first attempt
+// or as a retry. Sets `lastUplink` of the payload and starts `minInterval` of an MQTT source.
+void payloadsUplinkSent(uint8_t fPort);
+// LoRaWAN task: an enabled payload on `fPort` has a newer message waiting (it replaces a
+// failed uplink of that payload that waits for a retry).
+bool payloadsPendingOnPort(uint8_t fPort);
 
 #endif
