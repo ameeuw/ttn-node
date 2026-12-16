@@ -121,10 +121,9 @@ static void updateRetryStats()
     taskEXIT_CRITICAL(&statsMux);
 }
 
-static void publishLoraEvent(const char *event, int16_t state)
+// Event log only (no MQTT): usable before the broker runs.
+static void recordLoraEvent(const char *event, int16_t state, uint32_t ms, time_t t)
 {
-    uint32_t ms = millis();
-    time_t t = deviceTimeOrZero();
     taskENTER_CRITICAL(&eventMux);
     LoraEvent &e = eventLog[eventCount % LORA_EVENT_LOG];
     e.ms = ms;
@@ -133,6 +132,13 @@ static void publishLoraEvent(const char *event, int16_t state)
     e.state = state;
     eventCount++;
     taskEXIT_CRITICAL(&eventMux);
+}
+
+static void publishLoraEvent(const char *event, int16_t state)
+{
+    uint32_t ms = millis();
+    time_t t = deviceTimeOrZero();
+    recordLoraEvent(event, state, ms, t);
 
     DynamicJsonDocument doc(256);
     doc["uptimeMs"] = ms;
@@ -184,6 +190,38 @@ void clearLoraPersistence(bool keepNonces)
             p.clear();
         p.end();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Keys: nothing is transmitted without them (lora-keys.h)
+// ---------------------------------------------------------------------------
+static bool waitingForKeys = false;
+
+LoraKeys loraConfiguredKeys()
+{
+#ifdef OTAA_ACTIVATION
+    xSemaphoreTake(configLock, portMAX_DELAY);
+    LoraKeys k = loraOtaaKeys(nodeConfig.devEui, nodeConfig.appKey, nodeConfig.hasNwkKey, nodeConfig.nwkKey);
+    xSemaphoreGive(configLock);
+    return k;
+#else
+    return loraAbpKeys(devAddr, nwkSKey, appSKey);
+#endif
+}
+
+bool loraWaitingForKeys() { return waitingForKeys; }
+
+const char *loraNotRunningText()
+{
+    if (!waitingForKeys)
+        return "LoRaWAN is not running";
+#ifdef OTAA_ACTIVATION
+    return loraConfiguredKeys() == LoraKeys::Ready
+               ? "LoRaWAN keys are saved, reboot to start the join"
+               : "LoRaWAN is waiting for keys: enter DevEUI and AppKey under Settings > LoRaWAN, then reboot";
+#else
+    return "LoRaWAN is waiting for keys: this ABP build has none (keyfiles/lorawan-keys.h)";
+#endif
 }
 
 void loraRequestRejoin()
@@ -727,6 +765,26 @@ void initRadioLib()
         return; // keep WiFi/MQTT/web running without LoRaWAN
     }
     Serial.println(F("Radio initialised"));
+
+    // No keys: no join request, no uplink, no LoRaWAN task (the only code that transmits).
+    // Decided once per boot, like the keys themselves (beginOTAA() runs once per boot).
+    LoraKeys keys = loraConfiguredKeys();
+    if (!loraMayTransmit(keys))
+    {
+        waitingForKeys = true;
+        int16_t sleepState = radio->sleep();
+        Serial.printf("[LoRaWAN] waiting for keys (%s not set): nothing is transmitted, radio %s.\n", loraKeysMissing(keys),
+                      sleepState == RADIOLIB_ERR_NONE ? "asleep" : "idle");
+#ifdef OTAA_ACTIVATION
+        Serial.println(F("[LoRaWAN] enter DevEUI and AppKey in the web UI (Settings > LoRaWAN) and reboot; the join starts then."));
+#else
+        Serial.println(F("[LoRaWAN] ABP keys are compiled in: fill in keyfiles/lorawan-keys.h and flash again."));
+#endif
+        printEvent(millis(), "No LoRaWAN keys");
+        recordLoraEvent("waiting_for_keys", 0, millis(), deviceTimeOrZero());
+        return; // WiFi/MQTT/web keep running
+    }
+
     activeBand = selectBand();
     node = new Node(radio, activeBand, LORAWAN_SUBBAND);
 

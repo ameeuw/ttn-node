@@ -312,8 +312,8 @@ void configToJson(JsonObject out)
     JsonObject lora = out.createNestedObject("lora");
     lora["joinEui"] = euiToHex(nodeConfig.joinEui);
     lora["devEui"] = euiToHex(nodeConfig.devEui);
-    lora["appKeySet"] = true;
-    lora["nwkKeySet"] = nodeConfig.hasNwkKey;
+    lora["appKeySet"] = loraKeyIsSet(nodeConfig.appKey); // all zeros (example key file) = not set
+    lora["nwkKeySet"] = nodeConfig.hasNwkKey && loraKeyIsSet(nodeConfig.nwkKey);
     lora["version"] = nodeConfig.hasNwkKey ? "1.1" : "1.0.x";
     lora["uplinkInterval"] = nodeConfig.uplinkIntervalS;
     lora["adr"] = nodeConfig.adr;

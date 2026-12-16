@@ -41,7 +41,8 @@
           <span
             class="rounded-full px-2 py-0.5 text-xs font-medium"
             :class="lora.joined ? 'bg-green-600/20 text-green-700 dark:text-green-400' : 'bg-amber-500/20 text-amber-700 dark:text-amber-400'"
-            x-text="lora.joined ? 'joined' : 'not joined'"
+            :title="lora.state === 'waiting_for_keys' ? 'No LoRaWAN keys: nothing is transmitted' : ''"
+            x-text="lora.joined ? 'joined' : lora.state === 'waiting_for_keys' ? 'no keys' : 'not joined'"
           ></span>
           <span class="text-xs" :class="online ? 'text-slate-500' : 'text-red-500'" x-text="online ? 'live' : 'offline'"></span>
           <button class="text-xs text-slate-500 hover:underline" x-show="session.authEnabled && session.authenticated" @click="logout()">log out</button>
@@ -74,6 +75,18 @@
       <div x-show="session.checked && !session.authEnabled" class="card flex flex-wrap items-center gap-3 border-amber-500 text-amber-700 dark:text-amber-400">
         <span><b>No admin password set:</b> anyone who can reach this device can use the web UI and the API.</span>
         <button class="btn btn-sm" @click="tab = 'settings'">Set a password</button>
+      </div>
+      <!-- No LoRaWAN keys: the radio stays silent (lora.state from GET /api/status) -->
+      <div x-show="lora.state === 'waiting_for_keys'" class="card flex flex-wrap items-center gap-3 border-amber-500 text-amber-700 dark:text-amber-400">
+        <template x-if="!lora.keys?.rebootToJoin">
+          <span><b>LoRaWAN is waiting for keys:</b> nothing is transmitted until DevEUI and AppKey are entered
+            (<span x-text="keysMissingLabel()"></span> not set).</span>
+        </template>
+        <template x-if="lora.keys?.rebootToJoin">
+          <span><b>LoRaWAN keys saved:</b> the join starts after a reboot. Nothing is transmitted until then.</span>
+        </template>
+        <button class="btn btn-sm" x-show="!lora.keys?.rebootToJoin" @click="tab = 'settings'">Enter keys</button>
+        <button class="btn-sm btn-warn-sm" x-show="lora.keys?.rebootToJoin" @click="reboot()">Reboot now</button>
       </div>
       <!-- ================= LoRaWAN ================= -->
       <section x-show="tab === 'lora'" class="space-y-4">
@@ -649,7 +662,10 @@
             <p class="hint">Values as shown in the TTN console (msb). Keys are never shown; leave empty to keep them.</p>
             <label class="field">JoinEUI (AppEUI)<input class="font-mono" x-model="form.lora.joinEui" pattern="[0-9A-Fa-f :\-]{16,23}" required /></label>
             <label class="field">DevEUI<input class="font-mono" x-model="form.lora.devEui" pattern="[0-9A-Fa-f :\-]{16,23}" required /></label>
-            <label class="field">AppKey<input class="font-mono" type="password" x-model="form.lora.appKey" placeholder="unchanged" /></label>
+            <label class="field">AppKey<input class="font-mono" type="password" x-model="form.lora.appKey" :placeholder="config.lora?.appKeySet ? 'unchanged' : 'not set'" /></label>
+            <p class="hint text-amber-600 dark:text-amber-400" x-show="lora.state === 'waiting_for_keys' && !lora.keys?.rebootToJoin">
+              No keys yet: the device does not transmit. Enter DevEUI and AppKey (from your network's console), save and reboot.
+            </p>
             <label class="field">LoRaWAN version
               <select x-model="form.lora.version">
                 <option value="1.0.x">1.0.x (AppKey only)</option>

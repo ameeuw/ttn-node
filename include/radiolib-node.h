@@ -18,6 +18,7 @@
 
 #include "include.h"
 #include "uplink-retry.h"
+#include "lora-keys.h"
 
 // RadioLib 8.0.0 workarounds (remove when fixed upstream):
 // - activateOTAA() saves the session before marking it active (fixed after 8.0.0 in
@@ -220,6 +221,14 @@ struct LoraStats
 
 extern volatile bool joined;
 LoraStats getLoraStats(void);
+
+// LoRaWAN keys (lora-keys.h). Without keys the node transmits nothing: initRadioLib() puts the
+// radio to sleep and does not start the LoRaWAN task. Keys saved later take effect after the
+// reboot that a change of LoRaWAN credentials needs anyway.
+LoraKeys loraConfiguredKeys(void); // from the settings as they are now (OTAA) / the key file (ABP)
+bool loraWaitingForKeys(void);     // decided at boot: the radio is held back for missing keys
+// For API errors: why LoRaWAN is not running.
+const char *loraNotRunningText(void);
 int16_t getSnrTenfold(void);
 int16_t getRssi(void);
 

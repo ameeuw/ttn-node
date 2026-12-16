@@ -47,6 +47,31 @@ one library set. Everything board-specific lives in `src/boards/<env>/`, see
 4. Connect to the access point (default `LUDWIG`, open unless a password is set) and open
    http://192.168.4.1 – or, with station mode, `http://<hostname>.local`. Set an admin password
    under Settings → Authentication before joining a shared network (see [Security](#security)).
+5. No keys in the key file? Enter them under Settings → LoRaWAN and reboot; until then the
+   board stays silent (see [Without keys](#without-keys)).
+
+### Without keys
+
+A board that has no LoRaWAN keys does not transmit: no join request, no uplink. That is the
+state after flashing an image built from the example key file (all zeros) until keys are
+entered. "Keys" means: DevEUI not 0 and AppKey not all zeros; with LoRaWAN 1.1 also a NwkKey
+that is not all zeros (the JoinEUI may be 0). The check is made once at boot
+(`include/lora-keys.h`); the radio is put to sleep and the LoRaWAN task is not started.
+
+- Serial log: `[LoRaWAN] waiting for keys (devEui not set): nothing is transmitted, ...`;
+  display: `No LoRaWAN keys`.
+- `GET /api/status/lora`: `state` is `waiting_for_keys` (otherwise `joining`, `joined`, or `off`
+  without a working radio), `running` is `false`, and `keys: {ready, missing, rebootToJoin}`
+  describes the saved settings (`missing`: `devEui`, `appKey` or `nwkKey`); the event log has
+  one `waiting_for_keys` entry. `POST /api/lora/uplink` and `/rejoin` answer 409.
+- Web UI: a notice on every tab with a button to Settings > LoRaWAN.
+- Enter DevEUI and AppKey there (or `POST /api/config`) and reboot: as with every change of
+  LoRaWAN credentials the join starts after the reboot. Until then `keys.rebootToJoin` is
+  `true` and the notice offers the reboot.
+- Setting DevEUI and AppKey back to zeros (API) and rebooting puts a board back into this state;
+  a saved session is not used then.
+
+Builds with keys in `keyfiles/lorawan-keys.h` join right after boot, as before.
 
 TTN device settings: frequency plan `EU_863_870_TTN`, LoRaWAN 1.0.x or 1.1. The node stores its
 DevNonce counter and session in flash; after erasing the flash or changing keys, reset the used
@@ -228,7 +253,8 @@ reused (erase the flash if that matters).
 
 - [RadioLib](https://github.com/jgromes/RadioLib) 8.0.0, one FreeRTOS task owns the radio.
 - OTAA join with data-rate back-off (DR5 → DR3 → DR1 → DR0) and duty-cycle-aware retries;
-  DevNonces and the session persist in NVS (namespace `ttn-node`).
+  DevNonces and the session persist in NVS (namespace `ttn-node`). No join and no other
+  transmission [without keys](#without-keys).
 - Link check every N uplinks (setting) with automatic rejoin after M unanswered checks;
   network time (DeviceTimeReq) while the clock is not set.
 - Rx windows get 60 ms extra padding (`LORAWAN_SCAN_GUARD_A`): downlinks via the TTN gateway
