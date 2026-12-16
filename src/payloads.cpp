@@ -1158,7 +1158,7 @@ bool payloadsTest(JsonObjectConst defJson, JsonVariantConst input, bool send, Js
     if (send)
     {
         if (RadioLibTask == NULL)
-            return fail(error, "LoRaWAN is not running");
+            return fail(error, loraNotRunningText());
         if (!loraQueueUplink(d.fPort, buf, n))
             return fail(error, "uplink queue full");
     }

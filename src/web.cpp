@@ -251,14 +251,14 @@ void initWeb()
     post("/api/lora/rejoin", [](AsyncWebServerRequest *request)
          {
              if (RadioLibTask == NULL)
-                 return sendError(request, 409, "LoRaWAN is not running");
+                 return sendError(request, 409, loraNotRunningText());
              loraRequestRejoin();
              sendOk(request);
          });
     postJson("/api/lora/uplink", [](AsyncWebServerRequest *request, JsonVariant &json)
              {
                  if (RadioLibTask == NULL)
-                     return sendError(request, 409, "LoRaWAN is not running");
+                     return sendError(request, 409, loraNotRunningText());
                  int fPort = json["fPort"] | 1;
                  const char *hex = json["hex"] | "01";
                  if (fPort < 1 || fPort > 223)

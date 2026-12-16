@@ -489,12 +489,21 @@ window.app = () => ({
     ];
   },
 
+  // lora.keys.missing (first value that is not set) as the Settings form names it
+  keysMissingLabel() {
+    return { devEui: "DevEUI", appKey: "AppKey", nwkKey: "NwkKey", devAddr: "DevAddr", nwkSKey: "NwkSKey", appSKey: "AppSKey" }[this.lora.keys?.missing] ?? "keys";
+  },
+
   loraCards() {
     const l = this.lora;
     if (!l.fCnt) return [];
     const waiting = (l.queue?.uplink ?? 0) + (l.retry?.pending ?? 0); // manual uplinks and retries
     return [
-      { label: "Session", value: l.joined ? "joined" : l.running ? "not joined" : "LoRaWAN off", hint: l.joined ? `DevAddr ${l.devAddr}` : `${l.joinAttempts} join attempts` },
+      {
+        label: "Session",
+        value: l.joined ? "joined" : l.state === "waiting_for_keys" ? "waiting for keys" : l.running ? "not joined" : "LoRaWAN off",
+        hint: l.joined ? `DevAddr ${l.devAddr}` : l.state === "waiting_for_keys" ? (l.keys?.rebootToJoin ? "keys saved: reboot to join" : "nothing is transmitted (Settings > LoRaWAN)") : `${l.joinAttempts} join attempts`,
+      },
       { label: "Data rate", value: l.dataRate !== null ? `DR${l.dataRate}` : "-", hint: l.dataRate !== null ? DR[l.dataRate] : "" },
       { label: "Frame counters", value: `↑ ${l.fCnt.up}  ↓ ${l.fCnt.down}`, hint: l.lastUplink ? `last uplink ${this.ago(l.lastUplink.uptimeMs)}` : "no uplink yet" },
       { label: "Last downlink", value: l.lastDownlink ? `${l.lastDownlink.rssi.toFixed(0)} dBm` : "-", hint: l.lastDownlink ? `SNR ${l.lastDownlink.snr.toFixed(1)} dB, ${this.ago(l.lastDownlink.uptimeMs)}` : "none yet" },

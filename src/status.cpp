@@ -51,6 +51,14 @@ void loraStatusJson(JsonObject out)
     LoraStats st = getLoraStats();
     out["running"] = RadioLibTask != NULL;
     out["joined"] = st.joined;
+    // joined | joining | waiting_for_keys (nothing is transmitted until keys are saved and the
+    // board is rebooted) | off (no radio, or it failed)
+    out["state"] = st.joined ? "joined" : RadioLibTask != NULL ? "joining" : loraWaitingForKeys() ? "waiting_for_keys" : "off";
+    LoraKeys configured = loraConfiguredKeys(); // the settings as saved now
+    JsonObject keys = out.createNestedObject("keys");
+    keys["ready"] = loraMayTransmit(configured);
+    keys["missing"] = loraKeysMissing(configured); // devEui | appKey | nwkKey | ..., null if ready
+    keys["rebootToJoin"] = loraWaitingForKeys() && loraMayTransmit(configured);
     if (st.joined)
     {
         char addr[9];
