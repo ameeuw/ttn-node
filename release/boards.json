@@ -29,13 +29,13 @@
     },
     {
       "env": "ttgo-lora32-v2",
-      "title": "TTGO LoRa32 v2.0",
+      "title": "LilyGO TTGO LoRa32 (T3 V1.6.1)",
       "notes": [
-        "DIO1 of the radio must be wired to GPIO33 (see the README). The image is built with support for an external DS1307 clock module.",
+        "For the T3 V1.6.x (LoRa32 v2.1), where DIO1 of the radio is wired to GPIO33 on the board. On the older v2.0 board DIO1 must be hand-wired to GPIO33 (see the README). The image is built with support for an external DS1307 clock module.",
         "The access point of this board is called conode_dev instead of LUDWIG."
       ],
       "image": "boards/ttgo-lora32-v2.webp",
-      "imageAlt": "LilyGO TTGO LoRa32 with OLED display and antenna"
+      "imageAlt": "LilyGO TTGO LoRa32 T3 V1.6.1 with OLED display and antenna"
     },
     {
       "env": "lopy",
