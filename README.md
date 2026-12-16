@@ -138,11 +138,31 @@ TTN_NODE_RELEASE=1 TTN_NODE_VERSION=v1.0.0 pio run -e tbeam -t buildfs
 TTN_NODE_RELEASE=1 TTN_NODE_VERSION=v1.0.0 pio run -e tbeam -t release     # -> dist/
 ```
 
+**Board features and pictures on the flasher page.** The feature chips of a board (radio chip,
+GPS, PMU, battery, display, PSRAM ...) are deduced at build time, not typed by hand: the
+`release` target preprocesses `release/features-probe.h` and the board's `board.cpp` with all
+flags of the environment (the `-D` flags of `platformio.ini` and of the PlatformIO board
+definition, and the macros of `board-config.h`) and writes the list into
+`ttn-node-<env>.json`, so every release shows the features its images were built with.
+`release/features-probe.h` lists only what the firmware really uses (a `BOARD_SD_CS` or
+`BOARD_FAN` pin alone is not a feature); a new capability macro gets a line there and a label in
+`release/features.py`. An empty list or a board without a radio chip fails the build.
+`summary` and `notes` in `release/boards.json` hold only what cannot be deduced.
+
+A picture of a board is optional: put it into `release/site/boards/` as `<env>.webp` (or
+`.jpg`, `.png`, `.svg`) and reference it in `release/boards.json`:
+`"image": "boards/tbeam.webp", "imageAlt": "TTGO T-Beam, top view"`. Recommended: 640 × 400
+pixels (8:5, shown at up to 320 × 200), board centred on a plain or transparent background,
+WebP or JPEG below 60 KB. Other aspect ratios are fitted, not cropped. Without a picture the
+card shows a placeholder. Use only your own photos or images whose licence allows it.
+
 **One-time repository setup** (owner): Settings → Pages → Build and deployment → Source:
 **GitHub Actions**. Without it the *Web flasher* workflow fails at the deploy step.
 
 Files: `release/boards.json` (released boards, texts of the flasher), `release/pio_release.py`
-(`release` target), `release/pages_build.py` and `release/site/` (flasher page),
+(`release` target), `release/features-probe.h` and `release/features.py` (feature deduction;
+tests: `python3 -m unittest discover -s release`), `release/pages_build.py` and `release/site/`
+(flasher page),
 `.github/workflows/` (`ci.yml`, `build.yml`, `release.yml`, `pages.yml`). To release another
 board, add it to `release/boards.json`.
 

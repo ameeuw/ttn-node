@@ -27,6 +27,8 @@ jobs:
         run: pip install "platformio==6.2.0"
       - name: Run tests
         run: pio test -e native
+      - name: Test the feature deduction of the release scripts
+        run: python -m unittest discover -s release -v
 
   firmware:
     name: Firmware
@@ -52,5 +54,5 @@ jobs:
           [{"tag_name": "v0.0.0-ci", "name": "CI build", "draft": false, "prerelease": false,
             "published_at": "2000-01-01T00:00:00Z"}]
           JSON
-          python release/pages_build.py --input site-input --output _site
+          python release/pages_build.py --input site-input --output _site --require-features
           test -s _site/firmware/v0.0.0-ci/tbeam/manifest.json
