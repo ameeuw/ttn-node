@@ -10,7 +10,7 @@
 // settings are sent; a key or password in a hand-edited file is ignored and reported.
 //
 // CommonJS, like payload-formatters/src/codec.js: bundled by webpack for the web UI and run by
-// Node for the tests (node --test web/test/).
+// Node for the tests (node --test web/test/settings-file.test.js).
 
 const FORMAT = "ttn-node-settings";
 const FORMAT_MAJOR = 1;

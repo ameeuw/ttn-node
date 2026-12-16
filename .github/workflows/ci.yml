@@ -34,7 +34,7 @@ jobs:
         with:
           node-version: "24"
       - name: Test the settings file logic of the web UI
-        run: node --test web/test/
+        run: node --test web/test/settings-file.test.js
 
   firmware:
     name: Firmware

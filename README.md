@@ -283,7 +283,7 @@ defaults of a later firmware; Payloads → *Reset to defaults* brings that back)
   point password and the admin password (and with it the MQTT login) if the source board had
   them and this one does not. Enter them before the reboot the page offers.
 
-The file logic is in `web/src/js/settings-file.js`, tested with `node --test web/test/`.
+The file logic is in `web/src/js/settings-file.js`, tested with `node --test web/test/settings-file.test.js`.
 
 ## REST API
 

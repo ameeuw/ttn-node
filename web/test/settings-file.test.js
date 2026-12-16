@@ -1,4 +1,4 @@
-// Tests for web/src/js/settings-file.js: node --test web/test/
+// Tests for web/src/js/settings-file.js: node --test web/test/settings-file.test.js
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const sf = require("../src/js/settings-file");
