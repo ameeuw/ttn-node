@@ -33,6 +33,9 @@ one library set. Everything board-specific lives in `src/boards/<env>/`, see
 
 ## Getting started
 
+Two ways to get the firmware onto a board: the prebuilt images of a
+[release](#releases-and-web-flasher) (web flasher, no toolchain needed), or a build from source:
+
 1. **Keys and defaults:** copy `keyfiles/lorawan-keys_example.h` to `keyfiles/lorawan-keys.h`
    (gitignored) and fill in the OTAA values exactly as the TTN console shows them (msb).
    Optional: access point password, home WiFi (station mode), MQTT prefix, admin password.
@@ -79,6 +82,69 @@ The region is not a board property: `LORAWAN_REGION` (RadioLib band, default `EU
 `LORAWAN_SUBBAND`. Only EU868 is tested; another region also needs matching
 `LORAWAN_JOIN_DRS` and `RADIO_INIT_FREQUENCY_KHZ`, and the web UI's data-rate labels and
 payload size limits assume EU868.
+
+## Releases and web flasher
+
+**Web flasher:** https://ameeuw.github.io/ttn-node/ installs a release from the browser over USB
+(Chrome or Edge on a desktop computer, Web Serial). Pick the board and the release, connect, done.
+It uses [ESP Web Tools](https://esphome.github.io/esp-web-tools/) and serves the images of the
+newest 10 releases.
+
+**Images.** Every [release](https://github.com/ameeuw/ttn-node/releases) carries, per board
+(`<env>` as in the table above; released: `tbeam`, `tbeam-1w`, `heltec-wireless-paper`,
+`ttgo-lora32-v2`, `lopy`):
+
+| File | Content | Flash at |
+|---|---|---|
+| `ttn-node-<env>.factory.bin` | bootloader, partition table, otadata, app and web UI in one image | `0x0` |
+| `ttn-node-<env>.bin` | app only | app offset (`0x10000`) |
+| `ttn-node-<env>.littlefs.bin` | web UI file system | offset of the `spiffs` partition |
+| `ttn-node-<env>.json` | offsets, sizes and SHA-256 of all parts | – |
+| `sha256sums.txt` | checksums of all files | – |
+
+By hand: `esptool --chip auto write-flash 0x0 ttn-node-<env>.factory.bin`.
+
+**No keys in the images.** Release builds always use `keyfiles/lorawan-keys_example.h`
+(all-zero LoRaWAN keys, no WiFi or admin password). After flashing, connect to the access point
+(`LUDWIG`, open), open http://192.168.4.1 and enter the keys of the TTN device under Settings;
+then set an access point and an admin password. Until keys are entered the node sends join
+requests with a DevEUI of all zeros, so the antenna must be attached (T-Beam 1W!).
+
+**Erase or keep the settings.** All settings (LoRaWAN keys and session, WiFi, passwords, payload
+definitions) live in the NVS partition; the LittleFS partition holds only the web UI.
+- The web flasher writes the parts separately and leaves NVS alone: without "erase device" an
+  update keeps all settings and replaces bootloader, partition table, app and web UI. With
+  "erase device" everything is lost; reset the used DevNonces of the device in the TTN console
+  afterwards.
+- The factory image written by hand at `0x0` covers the NVS partition with `0xFF`, so it always
+  resets the settings. To update by hand and keep them, write `ttn-node-<env>.bin` and
+  `ttn-node-<env>.littlefs.bin` at their offsets (listed in `ttn-node-<env>.json`).
+
+**Cutting a release**
+
+1. Merge what should be released into `develop`; CI must be green.
+2. Create a GitHub release with a new tag `vMAJOR.MINOR.PATCH` (e.g. `v1.0.0`; mark betas as
+   pre-release) on `develop` and publish it: `gh release create v1.0.0 --target develop --generate-notes`.
+3. The *Release* workflow builds all boards with the tag as firmware version (shown in the web UI
+   under System and in `/api/status/system` as `firmware.version`) and attaches the images.
+4. The *Web flasher* workflow then rebuilds the Pages site with the new release.
+
+A manual run of the *Release* workflow is a dry run: the images are only stored as workflow
+artifacts. The same images are built for every pull request (*CI*). Locally:
+
+```
+TTN_NODE_RELEASE=1 TTN_NODE_VERSION=v1.0.0 pio run -e tbeam
+TTN_NODE_RELEASE=1 TTN_NODE_VERSION=v1.0.0 pio run -e tbeam -t buildfs
+TTN_NODE_RELEASE=1 TTN_NODE_VERSION=v1.0.0 pio run -e tbeam -t release     # -> dist/
+```
+
+**One-time repository setup** (owner): Settings → Pages → Build and deployment → Source:
+**GitHub Actions**. Without it the *Web flasher* workflow fails at the deploy step.
+
+Files: `release/boards.json` (released boards, texts of the flasher), `release/pio_release.py`
+(`release` target), `release/pages_build.py` and `release/site/` (flasher page),
+`.github/workflows/` (`ci.yml`, `build.yml`, `release.yml`, `pages.yml`). To release another
+board, add it to `release/boards.json`.
 
 ## Web UI
 
