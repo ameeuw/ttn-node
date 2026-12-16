@@ -96,8 +96,8 @@ Single page (Alpine.js + Tailwind, ~30 KB gzipped, served from LittleFS):
 - **System** – chip, uptime, WiFi, memory, power (source, battery, USB input, PMU, power rails;
   boards with a power management chip), tasks, registered clients, set the clock. A battery
   badge in the header shows the charge on every tab.
-- **Settings** – WiFi, LoRaWAN, MQTT and authentication (stored in NVS, apply without
-  reflashing).
+- **Settings** – WiFi, LoRaWAN, MQTT, GPS (minimum distance, heartbeat) and authentication
+  (stored in NVS, apply without reflashing).
 
 Development: `cd web && BOARD=http://<device-ip> npm start` (dev server on :3000, API proxied to
 the board) or `npm run build && python3 scripts/mock-api.py build` (mocked API, no board).
@@ -124,7 +124,7 @@ three needs a login (see [Security](#security)); scripts use HTTP Basic: `curl -
 | GET / POST | `/api/payloads` | payload definitions `{payloads[], defaults, limits, sources}` / replace all `{payloads[]}` |
 | POST | `/api/payloads/defaults` | back to the built-in definitions |
 | POST | `/api/payloads/test` | `{payload, input?, send?}` – encode a (possibly unsaved) definition → `{input, values, bytes[], size}`; without `input` the source's current data is used |
-| GET / POST | `/api/config` | settings (secrets only as "set" flags; never the password or its hash) / partial update `{wifi, lora, mqtt, auth}` |
+| GET / POST | `/api/config` | settings (secrets only as "set" flags; never the password or its hash) / partial update `{wifi, lora, mqtt, auth, gps}` |
 | POST | `/api/time` | `{time}` – set the clock (UTC seconds) |
 | POST | `/api/reboot` | |
 
@@ -364,7 +364,7 @@ LittleFS upload keeps it). Each definition has an fPort, a source and a list of 
 | Source | Sends |
 |---|---|
 | `mqtt` | when a message arrives on `topic` (`+`/`#` wildcards); paths inside `root` if present; the newest message wins, at most every `minInterval` s |
-| `gps` | every `interval` s while there is a fix outside the geofences |
+| `gps` | every `interval` s while there is a fix outside the geofences; with a minimum distance only after moving, see [GPS uplinks](#gps-uplinks) |
 | `interval` | every `interval` s |
 
 Paths of `gps`/`interval` sources refer to the status document `{gps, power, system, lora}`
@@ -387,6 +387,33 @@ errors ([Uplink retries](#uplink-retries)). A message that has to wait (uplink i
 [duty cycle](#duty-cycle)) stays pending and is replaced by a newer one. A payload counts as
 sent when its uplink went on air: only then `/api/status/payloads` shows a `lastUplink` and
 `minInterval` starts (`include/payload-uplink.h`).
+
+### GPS uplinks
+
+Settings > GPS (`/api/config` `{"gps": {"minDistance": 100, "maxSilence": 3600}}`, NVS, applies
+immediately; build defaults `GPS_MIN_DISTANCE_M` = 0, `GPS_MAX_SILENCE_SECONDS` = 3600):
+
+- `minDistance` (m, 0 = off, else 10–100000): a due `gps` payload (its `interval` elapsed, fix
+  outside the geofences) is only sent once the position is at least this far (haversine) from
+  the position this payload last sent. Off = every `interval`, as before.
+- `maxSilence` (s, 0 = never, else 60–86400): heartbeat – with a minimum distance, a parked
+  device still sends after this long without an uplink of that payload (checked at the next
+  `interval`).
+- No fix: nothing is sent (as before). The first fix after boot is always sent (the last sent
+  position is not kept across reboots).
+- GPS jitter: distances are measured from the last *sent* position, so small wander does not
+  add up; fixes with HDOP > 5 (`GPS_MOVE_MAX_HDOP`) never count as movement, only the heartbeat
+  sends them. Pick `minDistance` well above the receiver's jitter (≥ 50 m for a parked device).
+
+`/api/status/gps` reports the last sent position and the distance from there to the current
+(last known) position; the payloads status `note` says why a position is held back
+(`moved 12 of 100 m, heartbeat in 1800 s`):
+
+```json
+"lastSent": {"lat": 52.519, "lng": 13.401, "uptimeMs": 60000, "time": 1765650000, "distanceM": 151}
+```
+
+The rule (`include/gps-move.h`) has native unit tests: `pio test -e native`.
 
 The codec (`payload-formatters/src/codec.js`) decodes uplinks in the web UI and generates the
 TTN uplink formatter (web UI > Payloads > TTN formatter; paste it into the TTN console after
@@ -417,20 +444,20 @@ pending payload (`payloadsTakeUplink`); it takes nothing while the duty cycle fo
       rules/teleperiod on each node.
 - [ ] Suggest payload definitions from messages seen on the broker (sensor detection).
 - [ ] Push the generated formatter to TTN from the web UI (needs an API key on the device).
-- [ ] Minimum distance before a GPS uplink (`DISTANCE MOVED`).
 - [ ] Confirm downlinks at application level (RadioLib already ACKs confirmed downlinks).
 - [ ] OTA updates: the 4 MB layout has no second app slot; with the small web UI two slots
       would fit again.
 - [ ] Drop the RadioLib 8.0.0 workarounds once fixed upstream (#1960 is merged after 8.0.0;
       SX127x DIO1 RxTimeout is not reported yet).
 - [ ] TLS: not on the device for now (see [Security](#security)); revisit with `esp_https_server`.
-- [ ] Verify on air: link check / rejoin, GPS clock sync and position uplink (T-Beam 1W).
+- [ ] Verify on air: link check / rejoin, GPS clock sync and position uplink (T-Beam 1W),
+      minimum distance / heartbeat while moving and parked.
 - [ ] Add a LICENSE file (`web/LICENSE` belongs to the former TailAdmin template).
 
 Done from the earlier list: hashed admin password (PBKDF2), session login, optional MQTT login, RadioLib 8, Tasmota and WiFi client registries, configurable payloads (replace
 the C structs; newest message per payload wins), payload formatter export, fPort mapping, GPS time sync, time push to nodes via MQTT,
 downlinks and LoRaWAN events forwarded to MQTT, key management, status website (now the web
-UI, including GPS map).
+UI, including GPS map), minimum distance before a GPS uplink (with heartbeat).
 
 ## Acknowledgments
 

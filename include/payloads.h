@@ -16,7 +16,9 @@
 // Sources:
 //   mqtt      {topic (+/# wildcards), root, minInterval}: a message on a matching topic
 //             is encoded at once; the newest one is sent, at most every minInterval s.
-//   gps       {interval}: every interval s while there is a fix outside the geofences.
+//   gps       {interval}: every interval s while there is a fix outside the geofences;
+//             with a minimum distance (Settings > GPS) only after moving that far from
+//             the last sent position, or as a heartbeat (gps-move.h).
 //   interval  {interval}: every interval s.
 // gps/interval paths refer to the status document {gps, power, system, lora} (GET /api/status).
 // Pseudo paths: $time (UTC, 0 = clock not set), $counter (per payload), $uptime (s).

@@ -151,7 +151,7 @@
 
       <!-- ================= GPS ================= -->
       <section x-show="tab === 'gps'" class="space-y-4">
-        <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <div class="grid grid-cols-2 gap-3 md:grid-cols-5">
           <template x-for="c in gpsCards()" :key="c.label">
             <div class="card">
               <div class="label" x-text="c.label"></div>
@@ -376,7 +376,7 @@
               <p class="hint" x-show="current.source.type !== 'mqtt'">
                 Paths refer to the device status <span class="font-mono">{gps, power, system, lora}</span> as in
                 <span class="font-mono">/api/status</span>.
-                <span x-show="current.source.type === 'gps'">Sent only with a GPS fix outside the geofences.</span>
+                <span x-show="current.source.type === 'gps'">Sent only with a GPS fix outside the geofences and, if set, after moving the minimum distance (Settings &gt; GPS).</span>
               </p>
 
               <div class="overflow-x-auto">
@@ -660,6 +660,21 @@
             <button class="btn" :disabled="busy">Save MQTT</button>
           </form>
 
+          <form class="card space-y-3" x-show="hasGps" @submit.prevent="saveConfig('gps')">
+            <h2>GPS</h2>
+            <p class="hint">
+              Position uplinks (payloads with source GPS) are sent every interval while there is a fix outside the geofences.
+              With a minimum distance, only after the device has moved that far from the last sent position;
+              the heartbeat still reports a parked device.
+            </p>
+            <div class="flex gap-3">
+              <label class="field flex-1">Minimum distance (m, 0 = off)<input type="number" min="0" max="100000" x-model.number="form.gps.minDistance" /></label>
+              <label class="field flex-1">Heartbeat (s, 0 = never)<input type="number" min="0" max="86400" x-model.number="form.gps.maxSilence" :disabled="!form.gps.minDistance" /></label>
+            </div>
+            <p class="hint" x-show="form.gps.minDistance > 0 && form.gps.minDistance < 10">at least 10 m (GPS jitter)</p>
+            <button class="btn" :disabled="busy">Save GPS</button>
+          </form>
+
           <form class="card space-y-3" @submit.prevent="saveConfig('auth')">
             <h2>Authentication</h2>
             <p class="hint">
@@ -687,7 +702,7 @@
 
         <div class="card flex items-center gap-3">
           <button class="btn btn-warn" @click="reboot()">Reboot device</button>
-          <span class="hint">Interval, ADR, MQTT and authentication apply immediately; WiFi and LoRaWAN credentials after a reboot.</span>
+          <span class="hint">Interval, ADR, MQTT, GPS and authentication apply immediately; WiFi and LoRaWAN credentials after a reboot.</span>
         </div>
       </section>
     </main>

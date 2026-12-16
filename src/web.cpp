@@ -231,7 +231,7 @@ void initWeb()
     get("/api/status/system", 2048, [](JsonObject o) { addEnvelope(o); systemStatusJson(o.createNestedObject("system")); });
     get("/api/status/tasks", 1024, [](JsonObject o) { addEnvelope(o); tasksStatusJson(o.createNestedArray("tasks")); });
     get("/api/status/registry", 2048, [](JsonObject o) { addEnvelope(o); registryStatusJson(o.createNestedObject("registry")); });
-    get("/api/status/gps", 1024, [](JsonObject o) { addEnvelope(o); gpsStatusJson(o); });
+    get("/api/status/gps", 1536, [](JsonObject o) { addEnvelope(o); gpsStatusJson(o); });
     get("/api/status/power", 2048, [](JsonObject o) { addEnvelope(o); powerStatusJson(o); });
     get("/api/status/payloads", 4096, [](JsonObject o) { addEnvelope(o); payloadsStatusJson(o); });
 
@@ -297,7 +297,7 @@ void initWeb()
              }, 16384);
 
     // --- configuration and device ---
-    get("/api/config", 1024, configToJson);
+    get("/api/config", 1536, configToJson);
     postJson("/api/config", [](AsyncWebServerRequest *request, JsonVariant &json)
              {
                  String error;
