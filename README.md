@@ -265,7 +265,9 @@ change on this board. Tick the sections to take over and apply them; each sectio
 to the endpoint the Settings or Payloads tab uses, so the board checks every value as usual and
 reports per section *applied*, *skipped* or *failed* with its reason. A section the board refuses
 (for example payload definitions larger than it can store) keeps its previous settings; the other
-sections are still applied. `payloads` replaces the whole list.
+sections are still applied. `payloads` replaces the whole list; an imported list is a stored
+list, also when it equals the built-in definitions (the board then no longer follows changed
+defaults of a later firmware; Payloads → *Reset to defaults* brings that back).
 
 - A file from another board type (`source.env`) or another board (`source.mac`) gets a warning,
   and `identity` is not ticked: two boards must not share a DevEUI. `gps` is not ticked on a
