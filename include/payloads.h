@@ -32,6 +32,7 @@
 #define PAYLOAD_MAX_BYTES 222   // EU868 DR4-5; DR3: 115, DR0-2: 51
 #define PAYLOADS_MAX_JSON 6144  // stored definitions (compact JSON)
 #define PAYLOAD_MAX_INPUT 2048  // largest MQTT message considered (and kept for the UI)
+#define SUGGESTIONS_TIMEOUT_S 900 // sensor detection stops this long after the last request
 
 // Load the stored definitions (or the defaults). Call after loadConfig().
 void payloadsInit();
@@ -46,6 +47,13 @@ void payloadsResetDefaults();
 bool payloadsTest(JsonObjectConst def, JsonVariantConst input, bool send, JsonObject out, String &error);
 // parent["payloads"] = [{id, fPort, enabled, pending, counter, lastInput, lastUplink, note}]
 void payloadsStatusJson(JsonObject parent);
+
+// Sensor detection: fields seen in MQTT messages that no definition uses yet, per topic,
+// ready to be used as a definition: {timeoutS, overflow, suggestions: [{source: {type, topic,
+// root}, uptimeMs, fields: [{name, path, type, scale, value, kind}]}]}.
+// Detection (sensor-detect.h, ~3 KB) only runs while this is being asked for: the first call
+// starts it (and returns nothing yet), SUGGESTIONS_TIMEOUT_S after the last call it stops.
+void payloadsSuggestionsJson(JsonObject out);
 
 // Every MQTT message (any topic) from the broker.
 void payloadsOnMqtt(const char *topic, const char *payload, size_t length);

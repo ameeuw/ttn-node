@@ -3,6 +3,7 @@
 #include "default-payloads.h"
 #include "config.h"
 #include "status.h"
+#include "sensor-detect.h"
 #include <Preferences.h>
 #include <nvs.h>
 #include <memory>
@@ -84,6 +85,11 @@ static std::vector<Payload> payloads;
 static bool usingDefaults = true;
 static uint32_t generation = 0; // bumped whenever `payloads` is replaced
 static SemaphoreHandle_t lock = xSemaphoreCreateMutex();
+
+// Sensor detection (sensor-detect.h): allocated by the first request for suggestions,
+// freed SUGGESTIONS_TIMEOUT_S after the last one. Guarded by `lock`.
+static SensorDetector *detector = nullptr;
+static uint32_t detectorAskedMs = 0;
 
 struct Context
 {
@@ -634,6 +640,64 @@ static void storePending(Payload &p, JsonVariantConst input)
     p.rt.note = "";
 }
 
+// Is this value of an MQTT message part of a definition (enabled or not)? `lock` is held.
+static bool fieldDefined(void *, const char *topic, const char *root, const char *path)
+{
+    for (const Payload &p : payloads)
+    {
+        if (p.def.source != SRC_MQTT || !PicoMQTT::Subscriber::topic_matches(p.def.topic.c_str(), topic))
+            continue;
+        for (const Field &f : p.def.fields)
+            if (sensorPathEquals(p.def.root.c_str(), f.path.c_str(), root, path))
+                return true;
+    }
+    return false;
+}
+
+void payloadsSuggestionsJson(JsonObject out)
+{
+    out["timeoutS"] = SUGGESTIONS_TIMEOUT_S;
+    JsonArray arr = out.createNestedArray("suggestions");
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (!detector)
+        detector = new (std::nothrow) SensorDetector();
+    detectorAskedMs = millis();
+    if (detector)
+    {
+        detector->prune(fieldDefined, nullptr); // definitions may have changed
+        for (int i = 0; i < SENSOR_DETECT_SOURCES; i++)
+        {
+            const SensorDetector::Source *src = detector->source(i);
+            if (!src)
+                continue;
+            JsonObject o = arr.createNestedObject();
+            JsonObject s = o.createNestedObject("source");
+            s["type"] = SOURCE_NAMES[SRC_MQTT];
+            s["topic"] = String(src->topic);
+            if (src->root[0])
+                s["root"] = String(src->root);
+            o["uptimeMs"] = src->lastMs;
+            JsonArray fields = o.createNestedArray("fields");
+            SensorSuggestion sg;
+            for (int j = 0; j < SENSOR_DETECT_FIELDS; j++)
+            {
+                if (!detector->suggestion(i, j, sg))
+                    continue;
+                JsonObject f = fields.createNestedObject();
+                f["name"] = String(sg.name);
+                f["path"] = String(sg.path);
+                f["type"] = sg.type;
+                if (sg.scale != 1)
+                    f["scale"] = sg.scale;
+                f["value"] = sg.value;
+                f["kind"] = sg.kind;
+            }
+        }
+    }
+    out["overflow"] = detector && detector->overflow; // more seen than the table holds
+    xSemaphoreGive(lock);
+}
+
 void payloadsOnMqtt(const char *topic, const char *payload, size_t length)
 {
     xSemaphoreTake(configLock, portMAX_DELAY);
@@ -643,6 +707,8 @@ void payloadsOnMqtt(const char *topic, const char *payload, size_t length)
         return; // our own status/uplink messages
 
     xSemaphoreTake(lock, portMAX_DELAY);
+    if (detector)
+        detector->feed(topic, payload, length, millis(), fieldDefined, nullptr);
     DynamicJsonDocument *doc = nullptr;
     DeserializationError err;
     for (Payload &p : payloads)
@@ -675,6 +741,11 @@ void payloadsTick()
     uint32_t minDistanceM = nodeConfig.gpsMinDistanceM, maxSilenceS = nodeConfig.gpsMaxSilenceS;
     std::vector<size_t> due;
     xSemaphoreTake(lock, portMAX_DELAY);
+    if (detector && millis() - detectorAskedMs > SUGGESTIONS_TIMEOUT_S * 1000UL)
+    {
+        delete detector; // nobody looks at the suggestions any more
+        detector = nullptr;
+    }
     uint32_t gen = generation;
     for (size_t i = 0; i < payloads.size(); i++)
     {

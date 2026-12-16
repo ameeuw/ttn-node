@@ -24,6 +24,18 @@ function flattenPaths(value, prefix = "", out = []) {
   return out;
 }
 
+// MQTT topic filter with + and # wildcards
+function topicMatches(filter, topic) {
+  const f = filter.split("/");
+  const t = topic.split("/");
+  for (let i = 0; i < f.length; i++) {
+    if (f[i] === "#") return true;
+    if (i >= t.length || (f[i] !== "+" && f[i] !== t[i])) return false;
+  }
+  return f.length === t.length;
+}
+const fullPath = (root, path) => (root ? `${root}.${path}` : path);
+
 // Definition as the firmware stores it: no empty optional members, numbers as numbers
 function cleanDef(d) {
   const s = { type: d.source.type };
@@ -53,6 +65,7 @@ export function payloadEditor() {
     limits: {},
     sources: { mqtt: true, gps: false, interval: true },
     status: {}, // id -> /api/status/payloads entry
+    suggestions: { suggestions: [] }, // /api/payloads/suggestions (sensor detection)
     sel: 0,
     loaded: false,
     preview: { input: "", result: null, error: "", paths: [], forId: null },
@@ -61,8 +74,9 @@ export function payloadEditor() {
 
     async initPayloads() {
       await this.loadPayloads();
-      setInterval(() => this.tab === "payloads" && this.loadStatus(), 5000);
-      this.$watch("tab", (t) => t === "payloads" && this.loadStatus());
+      const refresh = () => this.tab === "payloads" && (this.loadStatus(), this.loadSuggestions());
+      setInterval(refresh, 5000);
+      this.$watch("tab", refresh);
     },
     async loadPayloads() {
       try {
@@ -76,6 +90,7 @@ export function payloadEditor() {
         this.loaded = true;
         this.payloadDefs = r.payloads; // parent: decoding in the LoRaWAN tab
         this.loadStatus();
+        if (this.tab === "payloads") this.loadSuggestions();
       } catch (e) {
         this.notify(`Loading payloads failed: ${e.message}`, true);
       }
@@ -218,6 +233,76 @@ export function payloadEditor() {
       if (!confirm("Replace all payload definitions with the built-in defaults?")) return;
       const res = await this.run(() => post("/api/payloads/defaults"), "Defaults restored");
       if (res?.ok) await this.loadPayloads();
+    },
+
+    // ---- suggestions (sensor detection) ----
+    // The device only watches the broker for new fields while this is polled (Payloads tab open).
+    async loadSuggestions() {
+      try {
+        this.suggestions = await api("/api/payloads/suggestions");
+      } catch (e) {
+        /* offline, or firmware without sensor detection */
+      }
+    },
+    // The draft definition a suggested topic belongs to: same root, topic filter matches
+    suggestionTarget(g) {
+      return this.draft.find((d) => d.source.type === "mqtt" && (d.source.root || "") === (g.source.root || "") && topicMatches(d.source.topic, g.source.topic));
+    },
+    // Suggestions without the fields the draft already has (the device leaves out the saved ones)
+    suggestionGroups() {
+      return (this.suggestions.suggestions || [])
+        .map((g) => {
+          const have = new Set();
+          for (const d of this.draft)
+            if (d.source.type === "mqtt" && topicMatches(d.source.topic, g.source.topic))
+              d.fields.forEach((f) => have.add(fullPath(d.source.root, f.path)));
+          return { ...g, fields: g.fields.filter((f) => !have.has(fullPath(g.source.root, f.path))) };
+        })
+        .filter((g) => g.fields.length);
+    },
+    suggestionAge(g) {
+      const s = Math.max(0, Math.round((this.suggestions.uptimeMs - g.uptimeMs) / 1000));
+      return s < 120 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
+    },
+    // Adds one suggested field (or all of a topic) to the draft: to the definition of that
+    // topic, or to a new one. Takes effect when saved, like every other edit.
+    addSuggestion(g, field = null) {
+      let d = this.suggestionTarget(g);
+      if (!d) {
+        if (this.draft.length >= (this.limits.maxPayloads || 16)) return this.notify("Maximum number of payloads reached", true);
+        const used = new Set(this.draft.map((x) => x.fPort));
+        let fPort = 20;
+        while (used.has(fPort)) fPort++;
+        // tele/<device>/SENSOR -> id "<device>"
+        const parts = g.source.topic.split("/");
+        const device = parts.length > 2 ? parts[1] : parts[0];
+        const base = device.toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 16) || "sensor";
+        let id = base;
+        for (let n = 2; this.draft.some((x) => x.id === id); n++) id = `${base.slice(0, 13)}-${n}`;
+        d = {
+          id,
+          name: `${device} ${parts.length > 2 ? parts.slice(2).join("/") : ""}`.trim().slice(0, 32),
+          fPort,
+          enabled: true,
+          source: { type: "mqtt", topic: g.source.topic, root: g.source.root || "", minInterval: 300 },
+          fields: [{ name: "time", path: "$time", type: "u32" }],
+        };
+        this.draft.push(d);
+      }
+      for (const f of field ? [field] : g.fields) {
+        if (d.fields.length >= (this.limits.maxFields || 32)) {
+          this.notify(`Maximum number of fields reached in '${d.id}'`, true);
+          break;
+        }
+        let name = f.name;
+        for (let n = 2; d.fields.some((x) => x.name === name); n++) name = `${f.name.slice(0, 22)}${n}`;
+        const o = { name, path: f.path, type: f.type };
+        if (f.scale) o.scale = f.scale;
+        // keep a trailing $time field last, as in the built-in definitions
+        const last = d.fields[d.fields.length - 1];
+        d.fields.splice(last && last.path === "$time" ? d.fields.length - 1 : d.fields.length, 0, o);
+      }
+      this.select(this.draft.indexOf(d));
     },
 
     // ---- preview ----

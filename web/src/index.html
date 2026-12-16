@@ -334,6 +334,47 @@
           </p>
         </div>
 
+        <!-- suggestions (sensor detection) -->
+        <div class="card space-y-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="mb-0 mr-auto">Detected sensors</h2>
+            <span class="text-xs text-amber-600 dark:text-amber-400" x-show="suggestions.overflow">more values seen than can be listed</span>
+          </div>
+          <p class="hint" x-show="!suggestionGroups().length">
+            Listening for MQTT messages with numeric values that no payload uses yet (e.g. Tasmota
+            <span class="font-mono">tele/&lt;device&gt;/SENSOR</span>) while this tab is open. Nothing new so far.
+          </p>
+          <template x-for="g in suggestionGroups()" :key="g.source.topic + '|' + (g.source.root || '')">
+            <div class="overflow-x-auto">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="mr-auto"><span class="font-mono" x-text="g.source.topic"></span>
+                  <span class="hint" x-text="(g.source.root ? 'in ' + g.source.root + ', ' : '') + suggestionAge(g)"></span></span>
+                <button class="btn-sm" @click="addSuggestion(g)"
+                        x-text="suggestionTarget(g) ? 'Add all to ' + suggestionTarget(g).id : 'Add as payload'"></button>
+              </div>
+              <table>
+                <thead><tr><th>field</th><th>path</th><th>last value</th><th>type</th><th>scale</th><th></th></tr></thead>
+                <tbody>
+                  <template x-for="f in g.fields" :key="f.path">
+                    <tr>
+                      <td class="font-mono text-xs" x-text="f.name"></td>
+                      <td class="font-mono text-xs" x-text="f.path"></td>
+                      <td x-text="fmt(f.value)"></td>
+                      <td x-text="f.type" :title="f.kind"></td>
+                      <td x-text="f.scale || 1"></td>
+                      <td><button class="icon-btn" title="add this field" @click="addSuggestion(g, f)">+</button></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </template>
+          <p class="hint" x-show="suggestionGroups().length">
+            Suggested from the messages on the broker: type and scale follow the kind of value and the range seen so
+            far. Adding puts the fields into a payload definition below; check it, then Save.
+          </p>
+        </div>
+
         <template x-if="current">
           <div class="space-y-4">
             <!-- editor -->

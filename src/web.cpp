@@ -279,6 +279,7 @@ void initWeb()
                      return sendError(request, 400, error);
                  sendOk(request);
              }, 24576);
+    get("/api/payloads/suggestions", 12288, [](JsonObject o) { addEnvelope(o); payloadsSuggestionsJson(o); });
     post("/api/payloads/defaults", [](AsyncWebServerRequest *request)
          {
              payloadsResetDefaults();
