@@ -169,12 +169,15 @@ static void restorePersistCb(uint8_t *buf, size_t len) { restoreBuffer(KEY_PERSI
 static void storeSessionCb(uint8_t *buf, size_t len) { storeBuffer(KEY_SESSION, buf, len); }
 static void restoreSessionCb(uint8_t *buf, size_t len) { restoreBuffer(KEY_SESSION, buf, len); }
 
-void clearLoraPersistence()
+void clearLoraPersistence(bool keepNonces)
 {
     Preferences p;
     if (p.begin(PERSIST_NS, false))
     {
-        p.clear();
+        if (keepNonces)
+            p.remove(KEY_SESSION);
+        else
+            p.clear();
         p.end();
     }
 }
@@ -258,9 +261,50 @@ static int16_t setupNode()
 
 static uint8_t lastJoinDr = 0;
 
+// The band the node runs on: LORAWAN_REGION, or for a single-channel network a copy that
+// keeps only the first default channel, at LORAWAN_SINGLE_CHANNEL_DR.
+static LoRaWANBand_t singleChannelBand;
+static const LoRaWANBand_t *activeBand = &LORAWAN_REGION;
+static bool singleChannelActive = false;
+
+static const LoRaWANBand_t *selectBand()
+{
+    singleChannelActive = false;
+    if (!nodeConfig.singleChannel)
+        return &LORAWAN_REGION;
+    if (LORAWAN_REGION.bandType != RADIOLIB_LORAWAN_BAND_DYNAMIC)
+    {
+        Serial.println(F("[LoRaWAN] single-channel mode needs a region with dynamic channels: ignored"));
+        return &LORAWAN_REGION;
+    }
+    singleChannelBand = LORAWAN_REGION;
+    LoRaWANChannel_t &ch = singleChannelBand.txFreqs[0];
+    ch.drMin = ch.drMax = ch.dr = LORAWAN_SINGLE_CHANNEL_DR;
+    const LoRaWANChannel_t none = RADIOLIB_LORAWAN_CHANNEL_NONE; // RadioLib skips freq 0
+    singleChannelBand.txFreqs[1] = none;
+    singleChannelBand.txFreqs[2] = none;
+    singleChannelActive = true;
+    Serial.printf("[LoRaWAN] single-channel network: %lu00 Hz, DR%u\n", (unsigned long)ch.freq, LORAWAN_SINGLE_CHANNEL_DR);
+    return &singleChannelBand;
+}
+
+// ADR has nothing to adjust on a single-channel network (one channel, one data rate) and
+// only adds downlinks (LinkADRReq), so it stays off there whatever lora.adr says.
+static bool adrWanted()
+{
+    return nodeConfig.adr && !singleChannelActive;
+}
+
+size_t loraMaxPayloadBytes()
+{
+    if (!nodeConfig.singleChannel)
+        return PAYLOAD_MAX_BYTES;
+    return min((size_t)LORAWAN_REGION.payloadLenMax[LORAWAN_SINGLE_CHANNEL_DR], (size_t)PAYLOAD_MAX_BYTES);
+}
+
 static uint32_t joinAirtimeMs(uint8_t dr)
 {
-    const auto &d = EU868.dataRates[dr];
+    const auto &d = activeBand->dataRates[dr];
     return radio->calculateTimeOnAir(d.modem, d.dr, d.pc, 23) / 1000UL;
 }
 
@@ -270,7 +314,7 @@ static bool activate(uint32_t attempt)
 {
     static const uint8_t joinDrs[] = LORAWAN_JOIN_DRS;
     const uint8_t nDrs = sizeof(joinDrs) / sizeof(joinDrs[0]);
-    uint8_t dr = joinDrs[attempt < nDrs ? attempt : nDrs - 1];
+    uint8_t dr = singleChannelActive ? LORAWAN_SINGLE_CHANNEL_DR : joinDrs[attempt < nDrs ? attempt : nDrs - 1];
 
     lastJoinDr = dr;
     // A pending restored session keeps its own data rate.
@@ -301,7 +345,7 @@ static bool activate(uint32_t attempt)
         joined = true;
         if (state == RADIOLIB_LORAWAN_NEW_SESSION)
             node->saveSessionAfterJoin(); // RadioLib 8.0.0 saved it as not yet active
-        node->setADR(nodeConfig.adr);
+        node->setADR(adrWanted());
         updateStats(state);
         bool restored = (state == RADIOLIB_LORAWAN_SESSION_RESTORED);
         printEvent(millis(), restored ? "Session restored" : "Joined");
@@ -517,7 +561,7 @@ void radioLibTask(void *parameter)
     restorePersistence();
 
     uint32_t attempt = 0;
-    bool adrApplied = nodeConfig.adr;
+    bool adrApplied = adrWanted();
     while (true)
     {
         if (rejoinRequested)
@@ -538,9 +582,9 @@ void radioLibTask(void *parameter)
             updateStats(RADIOLIB_ERR_NONE);
         }
 
-        if (joined && adrApplied != nodeConfig.adr)
+        if (joined && adrApplied != adrWanted())
         {
-            adrApplied = nodeConfig.adr;
+            adrApplied = adrWanted();
             node->setADR(adrApplied);
         }
 
@@ -639,7 +683,8 @@ void initRadioLib()
         return; // keep WiFi/MQTT/web running without LoRaWAN
     }
     Serial.println(F("Radio initialised"));
-    node = new Node(radio, &LORAWAN_REGION, LORAWAN_SUBBAND);
+    activeBand = selectBand();
+    node = new Node(radio, activeBand, LORAWAN_SUBBAND);
 
     store.begin(PERSIST_NS, false);
 

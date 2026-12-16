@@ -3,23 +3,10 @@ import Alpine from "alpinejs";
 import { decode as decodePayload } from "../../../payload-formatters/src/codec";
 import { mqttExplorer } from "./mqtt-explorer";
 import { payloadEditor } from "./payloads";
+import { api, post } from "./api";
 
 window.mqttExplorer = mqttExplorer;
 window.payloadEditor = payloadEditor;
-
-// During `npm start` the dev server proxies the API to the board (see webpack.config.js).
-const api = (path, options) =>
-  fetch(path, options).then(async (res) => {
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || `${res.status} ${res.statusText}`);
-    return body;
-  });
-const post = (path, body) =>
-  api(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
 
 // GPS map zoom
 const DETAIL_ZOOM = 3; // 1:10m outlines, lakes, rivers, towns from this zoom (~1500 km across)
@@ -96,6 +83,9 @@ window.app = () => ({
   busy: false,
   now: Date.now(),
   toast: { text: "", error: false },
+  // GET /api/session: {authEnabled, authenticated, access}; access = API usable
+  session: { checked: false, access: true },
+  login: { user: "", password: "", error: "" },
 
   lora: {},
   uptimeMs: 0, // device millis() at the last status response, for "x ago"
@@ -128,13 +118,18 @@ window.app = () => ({
     });
     this.$watch("dark", (v) => localStorage.setItem("dark", v));
     window.addEventListener("resize", () => this.mapResize++);
-    this.loadConfig();
-    this.refresh();
+    window.addEventListener("auth-required", () => this.checkSession());
+    this.checkSession().then(() => {
+      if (!this.session.access) return;
+      this.loadConfig();
+      this.refresh();
+    });
     setInterval(() => this.refresh(), 5000);
     setInterval(() => (this.now = Date.now()), 1000);
   },
 
   async refresh() {
+    if (!this.session.access) return; // login form is shown
     try {
       if (this.tab === "system") {
         const s = await api("/api/status");
@@ -184,13 +179,42 @@ window.app = () => ({
       const c = this.config;
       this.form = {
         wifi: { apSsid: c.wifi.apSsid, apPassword: "", apOpen: false, apChannel: c.wifi.apChannel, staSsid: c.wifi.staSsid, staPassword: "", hostname: c.wifi.hostname },
-        lora: { joinEui: c.lora.joinEui, devEui: c.lora.devEui, appKey: "", nwkKey: "", version: c.lora.version, uplinkInterval: c.lora.uplinkInterval, adr: c.lora.adr, linkCheckEvery: c.lora.linkCheckEvery, linkCheckMaxFailures: c.lora.linkCheckMaxFailures },
-        mqtt: { prefix: c.mqtt.prefix, statusInterval: c.mqtt.statusInterval },
+        lora: { joinEui: c.lora.joinEui, devEui: c.lora.devEui, appKey: "", nwkKey: "", version: c.lora.version, uplinkInterval: c.lora.uplinkInterval, adr: c.lora.adr, singleChannel: !!c.lora.singleChannel, linkCheckEvery: c.lora.linkCheckEvery, linkCheckMaxFailures: c.lora.linkCheckMaxFailures },
+        mqtt: { prefix: c.mqtt.prefix, statusInterval: c.mqtt.statusInterval, auth: c.mqtt.auth },
         auth: { user: c.auth.user, password: "", password2: "", disable: false },
       };
     } catch (e) {
       this.notify(`Loading settings failed: ${e.message}`, true);
     }
+  },
+
+  // ---- login (session cookie, see web.h) ----
+  async checkSession() {
+    try {
+      this.session = { checked: true, ...(await api("/api/session")) };
+      if (!this.login.user) this.login.user = "admin";
+    } catch (e) {
+      this.session = { checked: true, access: true }; // offline: keep the UI, refresh() shows "offline"
+    }
+  },
+  async doLogin() {
+    this.busy = true;
+    this.login.error = "";
+    try {
+      await post("/api/login", { user: this.login.user, password: this.login.password });
+      this.login.password = "";
+      await this.checkSession();
+      await this.loadConfig();
+      this.refresh();
+    } catch (e) {
+      this.login.error = e.message;
+    } finally {
+      this.busy = false;
+    }
+  },
+  async logout() {
+    await post("/api/logout").catch(() => {});
+    await this.checkSession();
   },
 
   // ---- actions ----
@@ -224,13 +248,13 @@ window.app = () => ({
     if (section === "wifi") {
       body.wifi = { apSsid: f.apSsid, apChannel: f.apChannel, staSsid: f.staSsid, hostname: f.hostname, apPassword: f.apPassword, staPassword: f.staPassword, apOpen: f.apOpen };
     } else if (section === "mqtt") {
-      body.mqtt = { prefix: f.prefix, statusInterval: f.statusInterval };
+      body.mqtt = { prefix: f.prefix, statusInterval: f.statusInterval, auth: f.auth };
     } else if (section === "auth") {
       if (!f.disable && f.password !== f.password2) return this.notify("Passwords do not match", true);
       if (!f.disable && !f.password && !this.config.auth.enabled) return this.notify("Enter a password to enable authentication", true);
       body.auth = f.disable ? { disable: true } : { user: f.user, password: f.password };
     } else {
-      body.lora = { joinEui: f.joinEui, devEui: f.devEui, appKey: f.appKey, uplinkInterval: f.uplinkInterval, adr: f.adr, linkCheckEvery: f.linkCheckEvery, linkCheckMaxFailures: f.linkCheckMaxFailures };
+      body.lora = { joinEui: f.joinEui, devEui: f.devEui, appKey: f.appKey, uplinkInterval: f.uplinkInterval, adr: f.adr, singleChannel: f.singleChannel, linkCheckEvery: f.linkCheckEvery, linkCheckMaxFailures: f.linkCheckMaxFailures };
       if (f.version === "1.1") body.lora.nwkKey = f.nwkKey;
       else body.lora.clearNwkKey = true;
       if (f.version === "1.1" && !f.nwkKey && !this.config.lora.nwkKeySet) return this.notify("NwkKey is required for LoRaWAN 1.1", true);
@@ -238,6 +262,7 @@ window.app = () => ({
     const res = await this.run(() => post("/api/config", body), "Saved");
     if (res?.ok) {
       this.rebootRequired = this.rebootRequired || res.rebootRequired;
+      if (section === "auth") await this.checkSession(); // a new password logs this browser in
       await this.loadConfig();
     }
   },
@@ -466,7 +491,7 @@ window.app = () => ({
       { label: "Last downlink", value: l.lastDownlink ? `${l.lastDownlink.rssi.toFixed(0)} dBm` : "-", hint: l.lastDownlink ? `SNR ${l.lastDownlink.snr.toFixed(1)} dB, ${this.ago(l.lastDownlink.uptimeMs)}` : "none yet" },
       { label: "Queues", value: `↑ ${l.queue.uplink}  ↓ ${l.queue.downlink}`, hint: `uplink interval ${this.config.lora?.uplinkInterval ?? "-"} s` },
       { label: "Last status", value: `${l.lastState}`, hint: STATUS[l.lastState] || "" },
-      { label: "Activation", value: this.config.lora?.version ? `OTAA ${this.config.lora.version}` : "-", hint: this.config.lora ? `DevEUI ${this.config.lora.devEui}` : "" },
+      { label: "Activation", value: this.config.lora?.version ? `OTAA ${this.config.lora.version}` : "-", hint: this.config.lora ? `${this.config.lora.singleChannel ? "single-channel, " : ""}DevEUI ${this.config.lora.devEui}` : "" },
       {
         label: "Link check",
         value: !l.linkCheck.every ? "off" : l.linkCheck.last ? `${l.linkCheck.last.margin} dB, ${l.linkCheck.last.gateways} GW` : "no answer yet",
