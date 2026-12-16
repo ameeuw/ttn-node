@@ -2,15 +2,7 @@
 // encoding against current or pasted source data, export the TTN uplink formatter.
 // Nested Alpine component inside app(): uses the parent's run(), notify(), busy, tab.
 import * as codec from "../../../payload-formatters/src/codec";
-
-const api = (path, options) =>
-  fetch(path, options).then(async (res) => {
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || `${res.status} ${res.statusText}`);
-    return body;
-  });
-const post = (path, body) =>
-  api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+import { api, post } from "./api";
 
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const PSEUDO = [
@@ -121,7 +113,7 @@ export function payloadEditor() {
     },
     get validation() {
       try {
-        return codec.validate(this.draft.map(cleanDef));
+        return codec.validate(this.draft.map(cleanDef), this.limits.maxBytes);
       } catch (e) {
         return e.message;
       }
@@ -129,7 +121,16 @@ export function payloadEditor() {
     size(d) {
       return d.fields.reduce((n, f) => n + this.typeSize(f.type), 0);
     },
+    // over the device's limit (single-channel network) or not sendable at the slowest DRs
+    tooBig(d) {
+      return this.size(d) > (this.limits.maxBytes || codec.LIMITS.maxBytes);
+    },
+    sizeWarn(d) {
+      return this.tooBig(d) || this.size(d) > codec.DR_MAX_BYTES[0];
+    },
     drText(d) {
+      if (this.limits.singleChannel)
+        return this.tooBig(d) ? `too large for the single-channel network (max ${this.limits.maxBytes} bytes)` : "fits the single-channel network";
       const drs = codec.fittingDataRates(this.size(d));
       if (!drs.length) return "too large for any data rate";
       return drs[0] === 0 ? "fits all data rates" : `needs DR${drs[0]} or faster (max ${codec.DR_MAX_BYTES[drs[0] - 1]} bytes below)`;
@@ -370,6 +371,15 @@ export function payloadEditor() {
     },
     fmt(v) {
       return v === null || v === undefined ? "null" : typeof v === "number" ? String(+v.toPrecision(10)) : String(v);
+    },
+
+    // ---- Tasmota LoRaWAN bridge decoder (Berry) ----
+    downloadTasmotaDecoder() {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([codec.buildTasmotaDecoder(this.saved)], { type: "text/plain" }));
+      a.download = "ttn-node.be";
+      a.click();
+      URL.revokeObjectURL(a.href);
     },
 
     // ---- TTN formatter ----

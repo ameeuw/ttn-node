@@ -24,6 +24,12 @@ static portMUX_TYPE statsMux = portMUX_INITIALIZER_UNLOCKED;
 static Preferences store;
 static bool sessionRestorePending = false; // loadBuffers() accepted a saved session
 
+static_assert(PAYLOAD_MAX_BYTES <= UPLINK_RETRY_MAX_BYTES, "a payload must fit a retry slot");
+static UplinkRetry<LORAWAN_UPLINK_RETRY_SLOTS> uplinkRetry({LORAWAN_UPLINK_RETRIES,
+                                                           LORAWAN_UPLINK_RETRY_BACKOFF_SECONDS * 1000UL,
+                                                           LORAWAN_UPLINK_RETRY_MAX_BACKOFF_SECONDS * 1000UL,
+                                                           LORAWAN_UPLINK_RETRY_MAX_AGE_SECONDS * 1000UL});
+
 static const char *PERSIST_NS = "ttn-node"; // own NVS namespace: keeps other firmwares' nonces intact
 static volatile bool rejoinRequested = false;
 
@@ -95,8 +101,23 @@ static void updateStats(int16_t state)
         s.fCntUp = node->getFCntUp();
         s.fCntDown = node->getAFCntDown() > node->getNFCntDown() ? node->getAFCntDown() : node->getNFCntDown();
     }
+    s.dutyCycle = node->dutyCycleMsPerHour();
+    s.lastAirtimeMs = node->getLastToA();
+    s.dutyWaitMs = node->timeUntilUplink();
+    s.dutyWaitAtMs = millis();
     taskENTER_CRITICAL(&statsMux);
     stats = s;
+    taskEXIT_CRITICAL(&statsMux);
+}
+
+static void updateRetryStats()
+{
+    // Called from the LoRaWAN task only (owns uplinkRetry).
+    uint8_t pending = uplinkRetry.pending();
+    UplinkRetryStats r = uplinkRetry.stats();
+    taskENTER_CRITICAL(&statsMux);
+    stats.retryPending = pending;
+    stats.retry = r;
     taskEXIT_CRITICAL(&statsMux);
 }
 
@@ -152,12 +173,15 @@ static void restorePersistCb(uint8_t *buf, size_t len) { restoreBuffer(KEY_PERSI
 static void storeSessionCb(uint8_t *buf, size_t len) { storeBuffer(KEY_SESSION, buf, len); }
 static void restoreSessionCb(uint8_t *buf, size_t len) { restoreBuffer(KEY_SESSION, buf, len); }
 
-void clearLoraPersistence()
+void clearLoraPersistence(bool keepNonces)
 {
     Preferences p;
     if (p.begin(PERSIST_NS, false))
     {
-        p.clear();
+        if (keepNonces)
+            p.remove(KEY_SESSION);
+        else
+            p.clear();
         p.end();
     }
 }
@@ -169,6 +193,8 @@ void loraRequestRejoin()
 
 bool loraQueueUplink(uint8_t fPort, const uint8_t *data, size_t length)
 {
+    if (length > UPLINK_RETRY_MAX_BYTES)
+        return false;
     linkMessage *msg = (linkMessage *)pvPortMalloc(sizeof(linkMessage));
     if (msg == NULL)
         return false;
@@ -230,6 +256,9 @@ static int16_t setupNode()
     state = node->beginABP(devAddr, NULL, NULL, nwkSKey, appSKey);
 #endif
     node->scanGuardA = LORAWAN_SCAN_GUARD_A;
+    // Enforce the region's duty cycle (EU868: 1 %; no effect in regions without one): RadioLib
+    // then refuses an uplink or join request until the airtime of the last one fits the budget.
+    node->setDutyCycle(true);
     node->setCallbackStorePersistence(storePersistCb);
     node->setCallbackRestorePersistence(restorePersistCb);
     node->setCallbackStoreSession(storeSessionCb);
@@ -239,9 +268,50 @@ static int16_t setupNode()
 
 static uint8_t lastJoinDr = 0;
 
+// The band the node runs on: LORAWAN_REGION, or for a single-channel network a copy that
+// keeps only the first default channel, at LORAWAN_SINGLE_CHANNEL_DR.
+static LoRaWANBand_t singleChannelBand;
+static const LoRaWANBand_t *activeBand = &LORAWAN_REGION;
+static bool singleChannelActive = false;
+
+static const LoRaWANBand_t *selectBand()
+{
+    singleChannelActive = false;
+    if (!nodeConfig.singleChannel)
+        return &LORAWAN_REGION;
+    if (LORAWAN_REGION.bandType != RADIOLIB_LORAWAN_BAND_DYNAMIC)
+    {
+        Serial.println(F("[LoRaWAN] single-channel mode needs a region with dynamic channels: ignored"));
+        return &LORAWAN_REGION;
+    }
+    singleChannelBand = LORAWAN_REGION;
+    LoRaWANChannel_t &ch = singleChannelBand.txFreqs[0];
+    ch.drMin = ch.drMax = ch.dr = LORAWAN_SINGLE_CHANNEL_DR;
+    const LoRaWANChannel_t none = RADIOLIB_LORAWAN_CHANNEL_NONE; // RadioLib skips freq 0
+    singleChannelBand.txFreqs[1] = none;
+    singleChannelBand.txFreqs[2] = none;
+    singleChannelActive = true;
+    Serial.printf("[LoRaWAN] single-channel network: %lu00 Hz, DR%u\n", (unsigned long)ch.freq, LORAWAN_SINGLE_CHANNEL_DR);
+    return &singleChannelBand;
+}
+
+// ADR has nothing to adjust on a single-channel network (one channel, one data rate) and
+// only adds downlinks (LinkADRReq), so it stays off there whatever lora.adr says.
+static bool adrWanted()
+{
+    return nodeConfig.adr && !singleChannelActive;
+}
+
+size_t loraMaxPayloadBytes()
+{
+    if (!nodeConfig.singleChannel)
+        return PAYLOAD_MAX_BYTES;
+    return min((size_t)LORAWAN_REGION.payloadLenMax[LORAWAN_SINGLE_CHANNEL_DR], (size_t)PAYLOAD_MAX_BYTES);
+}
+
 static uint32_t joinAirtimeMs(uint8_t dr)
 {
-    const auto &d = EU868.dataRates[dr];
+    const auto &d = activeBand->dataRates[dr];
     return radio->calculateTimeOnAir(d.modem, d.dr, d.pc, 23) / 1000UL;
 }
 
@@ -251,7 +321,7 @@ static bool activate(uint32_t attempt)
 {
     static const uint8_t joinDrs[] = LORAWAN_JOIN_DRS;
     const uint8_t nDrs = sizeof(joinDrs) / sizeof(joinDrs[0]);
-    uint8_t dr = joinDrs[attempt < nDrs ? attempt : nDrs - 1];
+    uint8_t dr = singleChannelActive ? LORAWAN_SINGLE_CHANNEL_DR : joinDrs[attempt < nDrs ? attempt : nDrs - 1];
 
     lastJoinDr = dr;
     // A pending restored session keeps its own data rate.
@@ -282,7 +352,7 @@ static bool activate(uint32_t attempt)
         joined = true;
         if (state == RADIOLIB_LORAWAN_NEW_SESSION)
             node->saveSessionAfterJoin(); // RadioLib 8.0.0 saved it as not yet active
-        node->setADR(nodeConfig.adr);
+        node->setADR(adrWanted());
         updateStats(state);
         bool restored = (state == RADIOLIB_LORAWAN_SESSION_RESTORED);
         printEvent(millis(), restored ? "Session restored" : "Joined");
@@ -302,14 +372,20 @@ static bool activate(uint32_t attempt)
 // ---------------------------------------------------------------------------
 // Uplink / downlink
 // ---------------------------------------------------------------------------
-static void sendUplink(linkMessage *msg)
+// Returns the RadioLib state: >= 0 sent (> 0: downlink in that Rx window), < 0 failed.
+static int16_t sendUplink(const linkMessage *msg)
 {
-    // Respect the regional duty cycle (RadioLib tracks the airtime).
+    // Not on a session that is about to be dropped, and not while the duty cycle forbids it
+    // (RadioLib tracks the airtime; the task takes no uplink then, so this is only a safety
+    // net): a temporary error, so the uplink is retried later.
     RadioLibTime_t wait = node->timeUntilUplink();
-    if (wait > 0)
+    if (wait > 0 || rejoinRequested)
     {
-        Serial.printf("[LoRaWAN] duty cycle: waiting %lu ms\n", (unsigned long)wait);
-        vTaskDelay(pdMS_TO_TICKS(wait));
+        if (wait > 0)
+            Serial.printf("[LoRaWAN] duty cycle: uplink deferred, next one allowed in %lu s\n", (unsigned long)(wait / 1000 + 1));
+        else
+            Serial.println(F("[LoRaWAN] rejoin requested: uplink deferred"));
+        return RADIOLIB_ERR_UPLINK_UNAVAILABLE;
     }
 
     uint8_t down[256];
@@ -340,7 +416,7 @@ static void sendUplink(linkMessage *msg)
             joined = false;
         updateStats(state);
         publishLoraEvent("uplink_failed", state);
-        return;
+        return state;
     }
 
     uint32_t ms = millis(); // frame counters were saved by RadioLib (session callback)
@@ -423,6 +499,27 @@ static void sendUplink(linkMessage *msg)
     }
     updateStats(state);
     printFrameCounters();
+    return state;
+}
+
+// After an attempt: keep a temporarily failed uplink for a retry, count a successful retry.
+static void trackUplink(const UplinkRetryEntry &e, int16_t state)
+{
+    if (state >= RADIOLIB_ERR_NONE)
+        uplinkRetry.sent(e);
+    else if (uplinkRetry.failed(e, state, millis(), (uint32_t)node->timeUntilUplink()))
+    {
+        uint32_t in = uplinkRetry.nextDueInMs(millis());
+        Serial.printf("[LoRaWAN] fPort %u: retry %u/%u in %lu s\n", e.fPort, e.failures + 1,
+                      uplinkRetry.config().maxRetries, (unsigned long)(in / 1000));
+        publishLoraEvent("uplink_retry", e.failures + 1);
+    }
+    else if (uplinkErrorIsTemporary(state))
+    {
+        Serial.printf("[LoRaWAN] fPort %u: no retry left, dropped\n", e.fPort);
+        publishLoraEvent("uplink_dropped", state);
+    }
+    updateRetryStats();
 }
 
 void processDownlink(uint32_t timestamp, uint8_t fPort, uint8_t *data, uint8_t dataLength)
@@ -455,6 +552,40 @@ void processDownlink(uint32_t timestamp, uint8_t fPort, uint8_t *data, uint8_t d
 // ---------------------------------------------------------------------------
 // LoRaWAN task: sole owner of `radio` and `node`
 // ---------------------------------------------------------------------------
+// Where nextUplink() finds fresh uplinks: uplinkQueue (manual) and the payload definitions.
+struct UplinkSources
+{
+    bool peekManual(uint8_t &fPort)
+    {
+        linkMessage *msg;
+        if (xQueuePeek(uplinkQueue, &msg, 0) != pdTRUE)
+            return false;
+        fPort = msg->fport;
+        return true;
+    }
+    bool takeManual(UplinkRetryEntry &out)
+    {
+        linkMessage *msg;
+        return xQueueReceive(uplinkQueue, &msg, 0) == pdTRUE && consume(msg, out);
+    }
+    bool payloadPending(uint8_t fPort) { return payloadsPendingOnPort(fPort); }
+    bool takePayload(UplinkRetryEntry &out) { return consume(payloadsTakeUplink(), out); }
+
+private:
+    // Copy the message into `out` and free it.
+    static bool consume(linkMessage *msg, UplinkRetryEntry &out)
+    {
+        if (!msg)
+            return false;
+        out.fPort = msg->fport;
+        out.length = msg->length; // <= UPLINK_RETRY_MAX_BYTES (loraQueueUplink, payloads)
+        memcpy(out.data, msg->data, out.length);
+        vPortFree(msg->data);
+        vPortFree(msg);
+        return true;
+    }
+};
+
 void radioLibTask(void *parameter)
 {
     // beginOTAA() resets the DevNonce counter, so it runs exactly once per boot,
@@ -469,7 +600,7 @@ void radioLibTask(void *parameter)
     restorePersistence();
 
     uint32_t attempt = 0;
-    bool adrApplied = nodeConfig.adr;
+    bool adrApplied = adrWanted();
     while (true)
     {
         if (rejoinRequested)
@@ -490,9 +621,9 @@ void radioLibTask(void *parameter)
             updateStats(RADIOLIB_ERR_NONE);
         }
 
-        if (joined && adrApplied != nodeConfig.adr)
+        if (joined && adrApplied != adrWanted())
         {
-            adrApplied = nodeConfig.adr;
+            adrApplied = adrWanted();
             node->setADR(adrApplied);
         }
 
@@ -500,6 +631,7 @@ void radioLibTask(void *parameter)
         {
             if (node->isActivated())
                 node->clearSession(); // server forgot us: rejoin, keep the nonce counters
+            interruptibleDelay(node->timeUntilUplink()); // duty cycle: a join request counts too
             if (!activate(attempt++))
             {
                 // 1% duty cycle: wait at least 100x the airtime of the join request just sent
@@ -515,21 +647,51 @@ void radioLibTask(void *parameter)
             attempt = 0;
         }
 
-        // Manual uplinks (web UI/API) first, then the payload that has waited longest.
-        linkMessage *msg;
-        if (xQueueReceive(uplinkQueue, &msg, pdMS_TO_TICKS(1000)) != pdTRUE)
+        // The next uplink: manual uplinks (web UI/API) first, then a due retry, then the
+        // payload that has waited longest; nothing while the duty cycle forbids an uplink
+        // (nextUplink() in uplink-retry.h).
+        static UplinkRetryEntry entry; // static: ~230 bytes, the task's stack stays small
+        static bool dutyWaitLogged = false;
+        UplinkSources sources;
+        uint32_t dutyWait = (uint32_t)node->timeUntilUplink();
+        UplinkSource source = nextUplink(uplinkRetry, sources, millis(), dutyWait, entry);
+        updateRetryStats(); // takeDue() may have dropped expired retries, or one was discarded
+        if (source == UPLINK_NONE)
         {
-            msg = payloadsTakeUplink();
-            if (!msg)
-                continue;
+            bool queued = uxQueueMessagesWaiting(uplinkQueue) > 0;
+            if (dutyWait > 0 && !dutyWaitLogged && (queued || uplinkRetry.pending()))
+            {
+                dutyWaitLogged = true;
+                Serial.printf("[LoRaWAN] duty cycle: next uplink in %lu s\n", (unsigned long)(dutyWait / 1000 + 1));
+            }
+            // Look again in 1 s or when the duty cycle allows. A new manual uplink ends the
+            // wait early, unless one is queued already (it waits for the duty cycle or for the
+            // retry on its fPort).
+            uint32_t waitMs = dutyWait > 0 && dutyWait < 1000 ? dutyWait : 1000;
+            linkMessage *first;
+            if (queued)
+                interruptibleDelay(waitMs);
+            else
+                xQueuePeek(uplinkQueue, &first, pdMS_TO_TICKS(waitMs));
+            continue;
         }
+        dutyWaitLogged = false;
+        if (source == UPLINK_RETRY)
+            Serial.printf("[LoRaWAN] retrying fPort %u (retry %u)\n", entry.fPort, entry.failures);
 
-        sendUplink(msg);
-        vPortFree(msg->data);
-        vPortFree(msg);
+        linkMessage view = {entry.fPort, entry.data, entry.length};
+        RadioLibTime_t lastEnd = node->uplinkEndMs();
+        state = sendUplink(&view);
+        trackUplink(entry, state);
+        // Only now the payload counts as sent (its lastUplink, minInterval); a failed attempt
+        // that is kept for a retry gets here again when the retry went out.
+        if (entry.source == UPLINK_PAYLOAD && uplinkWentOut(state, node->uplinkEndMs() != lastEnd))
+            payloadsUplinkSent(entry.fPort);
 
-        // At most one uplink per configured interval (TTN fair use / duty cycle).
-        interruptibleDelay(nodeConfig.uplinkIntervalS * 1000UL);
+        // At most one uplink per configured interval (TTN fair use); the duty cycle may ask
+        // for more (waited for above). Nothing went out when the uplink was deferred (rejoin).
+        if (state != RADIOLIB_ERR_UPLINK_UNAVAILABLE)
+            interruptibleDelay(nodeConfig.uplinkIntervalS * 1000UL);
     }
 }
 
@@ -565,7 +727,8 @@ void initRadioLib()
         return; // keep WiFi/MQTT/web running without LoRaWAN
     }
     Serial.println(F("Radio initialised"));
-    node = new Node(radio, &LORAWAN_REGION, LORAWAN_SUBBAND);
+    activeBand = selectBand();
+    node = new Node(radio, activeBand, LORAWAN_SUBBAND);
 
     store.begin(PERSIST_NS, false);
 

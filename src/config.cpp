@@ -1,5 +1,10 @@
 #include "config.h"
+#include "auth-hash.h"
 #include <Preferences.h>
+#include <bootloader_random.h>
+#include <esp_random.h>
+#include <esp_timer.h>
+#include <mbedtls/md.h>
 
 NodeConfig nodeConfig;
 SemaphoreHandle_t configLock = xSemaphoreCreateMutex();
@@ -12,7 +17,7 @@ SemaphoreHandle_t configLock = xSemaphoreCreateMutex();
 #define WIFI_AP_SSID "LUDWIG"
 #endif
 #ifndef WIFI_PASSWORD
-#define WIFI_PASSWORD ""
+#define WIFI_PASSWORD "" // open access point
 #endif
 #ifndef WIFI_STA_SSID
 #define WIFI_STA_SSID ""
@@ -36,13 +41,28 @@ SemaphoreHandle_t configLock = xSemaphoreCreateMutex();
 #define AUTH_USER "admin"
 #endif
 #ifndef AUTH_PASSWORD
-#define AUTH_PASSWORD "" // authentication off
+#define AUTH_PASSWORD "" // none: web UI/API open until one is set (hashed on first boot otherwise)
 #endif
+#ifndef MQTT_AUTH
+#define MQTT_AUTH false // broker open; true: clients need the admin user/password
+#endif
+// PBKDF2 iterations for new password hashes. 0 = measure this chip once and pick a count that
+// takes ~AUTH_PBKDF2_TARGET_MS per login (logged on the serial console).
+#ifndef AUTH_PBKDF2_ITERATIONS
+#define AUTH_PBKDF2_ITERATIONS 0
+#endif
+#define AUTH_PBKDF2_TARGET_MS 250
 #ifndef LORAWAN_LINK_CHECK_EVERY
 #define LORAWAN_LINK_CHECK_EVERY 10
 #endif
 #ifndef LORAWAN_LINK_CHECK_MAX_FAILURES
 #define LORAWAN_LINK_CHECK_MAX_FAILURES 3
+#endif
+#ifndef GPS_MIN_DISTANCE_M
+#define GPS_MIN_DISTANCE_M 0 // off: gps payloads every interval
+#endif
+#ifndef GPS_MAX_SILENCE_SECONDS
+#define GPS_MAX_SILENCE_SECONDS 3600
 #endif
 #ifndef LORAWAN_JOIN_EUI
 #define LORAWAN_JOIN_EUI 0
@@ -104,6 +124,59 @@ static bool parseHex(const char *in, uint8_t *out, size_t n)
     return got == n && hi < 0;
 }
 
+// ---- secrets ----
+
+static uint32_t pbkdf2Iterations()
+{
+    static uint32_t iterations = AUTH_PBKDF2_ITERATIONS;
+    if (iterations)
+        return iterations;
+    const uint32_t probe = 1000;
+    uint8_t salt[AUTH_SALT_LEN] = {0}, out[AUTH_HASH_LEN];
+    int64_t t0 = esp_timer_get_time();
+    authPbkdf2Sha256((const uint8_t *)"calibration", 11, salt, sizeof(salt), probe, out, sizeof(out));
+    int64_t us = esp_timer_get_time() - t0;
+    uint32_t n = us > 0 ? (uint32_t)(probe * AUTH_PBKDF2_TARGET_MS * 1000LL / us) : probe;
+    n = n / 1000 * 1000;
+    iterations = n < 1000 ? 1000 : (n > 100000 ? 100000 : n);
+    Serial.printf("auth: PBKDF2-HMAC-SHA256 takes %lu us per 1000 iterations, using %lu (~%lu ms per login)\n",
+                  (unsigned long)us, (unsigned long)iterations, (unsigned long)(us * iterations / probe / 1000));
+    return iterations;
+}
+
+static bool hashPassword(const String &password, String &record)
+{
+    uint8_t salt[AUTH_SALT_LEN];
+    char buf[AUTH_RECORD_MAX];
+    esp_fill_random(salt, sizeof(salt));
+    if (!authHashCreate(password.c_str(), salt, sizeof(salt), pbkdf2Iterations(), buf, sizeof(buf)))
+        return false;
+    record = buf;
+    return true;
+}
+
+// Credentials that passed PBKDF2 once, as HMAC-SHA256(random per-boot key, user NUL password):
+// later checks of the same pair (every MQTT connect, every HTTP Basic request) are fast. Cleared
+// when the user or password changes. Guarded by configLock.
+static const int VERIFIED_SLOTS = 4;
+static uint8_t verifiedKey[32];
+static bool verifiedKeySet = false;
+static uint8_t verified[VERIFIED_SLOTS][32];
+static int verifiedCount = 0, verifiedNext = 0;
+static uint32_t authGeneration = 0;
+
+static void credentialTag(const char *user, const char *password, uint8_t out[32])
+{
+    mbedtls_md_context_t ctx;
+    mbedtls_md_init(&ctx);
+    mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1);
+    mbedtls_md_hmac_starts(&ctx, verifiedKey, sizeof(verifiedKey));
+    mbedtls_md_hmac_update(&ctx, (const uint8_t *)user, strlen(user) + 1); // with the NUL as separator
+    mbedtls_md_hmac_update(&ctx, (const uint8_t *)password, strlen(password));
+    mbedtls_md_hmac_finish(&ctx, out);
+    mbedtls_md_free(&ctx);
+}
+
 void loadConfig()
 {
     // Compile-time defaults
@@ -118,7 +191,10 @@ void loadConfig()
     nodeConfig.mqttPrefix = MQTT_PREFIX;
     nodeConfig.statusIntervalS = MQTT_STATUS_INTERVAL_SECONDS;
     nodeConfig.authUser = AUTH_USER;
-    nodeConfig.authPassword = AUTH_PASSWORD;
+    nodeConfig.authHash = "";
+    nodeConfig.mqttAuth = MQTT_AUTH;
+    nodeConfig.gpsMinDistanceM = GPS_MIN_DISTANCE_M;
+    nodeConfig.gpsMaxSilenceS = GPS_MAX_SILENCE_SECONDS;
     nodeConfig.joinEui = LORAWAN_JOIN_EUI;
     nodeConfig.devEui = LORAWAN_DEV_EUI;
     const uint8_t appKey[16] = {LORAWAN_APP_KEY};
@@ -133,6 +209,7 @@ void loadConfig()
 #endif
     nodeConfig.uplinkIntervalS = DO_WORK_INTERVAL_SECONDS;
     nodeConfig.adr = LORAWAN_ADR;
+    nodeConfig.singleChannel = LORAWAN_SINGLE_CHANNEL;
 
     // Saved overrides
     Preferences p;
@@ -164,6 +241,8 @@ void loadConfig()
         nodeConfig.uplinkIntervalS = p.getULong("interval");
     if (p.isKey("adr"))
         nodeConfig.adr = p.getBool("adr");
+    if (p.isKey("single_ch"))
+        nodeConfig.singleChannel = p.getBool("single_ch");
     if (p.isKey("lc_every"))
         nodeConfig.linkCheckEvery = p.getUShort("lc_every");
     if (p.isKey("lc_maxfail"))
@@ -176,8 +255,47 @@ void loadConfig()
         nodeConfig.statusIntervalS = p.getULong("status_int");
     if (p.isKey("auth_user"))
         nodeConfig.authUser = p.getString("auth_user");
+    if (p.isKey("mqtt_auth"))
+        nodeConfig.mqttAuth = p.getBool("mqtt_auth");
+
+    // A first-boot hash below needs a random salt before WiFi starts (esp_fill_random() is a true
+    // RNG only with WiFi/BT on): use the bootloader's entropy source meanwhile (ESP-IDF
+    // bootloader_random.h; must be off again before WiFi/ADC use).
+    bootloader_random_enable();
+
+    // Admin password: only the PBKDF2 record is stored ("auth_hash"). Without one, the plaintext
+    // "auth_pw" of earlier firmware is migrated, else AUTH_PASSWORD (build flag/keyfile) is hashed.
+    // An empty "auth_hash" means the password was removed in Settings: open access.
+    if (p.isKey("auth_hash"))
+    {
+        String record = p.getString("auth_hash");
+        if (record.length() == 0 || authHashValid(record.c_str()))
+            nodeConfig.authHash = record;
+        else
+            Serial.println(F("auth: stored password hash is invalid, ignored (no password)"));
+    }
+    else
+    {
+        String plain = p.isKey("auth_pw") ? p.getString("auth_pw") : String();
+        const char *from = "saved plaintext password";
+        if (plain.length() == 0)
+        {
+            plain = AUTH_PASSWORD;
+            from = "AUTH_PASSWORD";
+        }
+        if (plain.length() && hashPassword(plain, nodeConfig.authHash))
+        {
+            p.putString("auth_hash", nodeConfig.authHash);
+            Serial.printf("auth: %s hashed and stored\n", from);
+        }
+    }
     if (p.isKey("auth_pw"))
-        nodeConfig.authPassword = p.getString("auth_pw");
+        p.remove("auth_pw"); // never keep the plaintext
+    if (p.isKey("gps_mindist"))
+        nodeConfig.gpsMinDistanceM = p.getULong("gps_mindist");
+    if (p.isKey("gps_maxsil"))
+        nodeConfig.gpsMaxSilenceS = p.getULong("gps_maxsil");
+    bootloader_random_disable();
     p.end();
 }
 
@@ -199,39 +317,86 @@ void configToJson(JsonObject out)
     lora["version"] = nodeConfig.hasNwkKey ? "1.1" : "1.0.x";
     lora["uplinkInterval"] = nodeConfig.uplinkIntervalS;
     lora["adr"] = nodeConfig.adr;
+    lora["singleChannel"] = nodeConfig.singleChannel;
     lora["linkCheckEvery"] = nodeConfig.linkCheckEvery;
     lora["linkCheckMaxFailures"] = nodeConfig.linkCheckMaxFail;
 
     JsonObject mqtt = out.createNestedObject("mqtt");
     mqtt["prefix"] = nodeConfig.mqttPrefix;
     mqtt["statusInterval"] = nodeConfig.statusIntervalS;
+    mqtt["auth"] = nodeConfig.mqttAuth && nodeConfig.authHash.length() > 0;
 
     JsonObject auth = out.createNestedObject("auth");
-    auth["enabled"] = nodeConfig.authPassword.length() > 0;
+    auth["enabled"] = nodeConfig.authHash.length() > 0; // never the hash itself
     auth["user"] = nodeConfig.authUser;
+
+    JsonObject gps = out.createNestedObject("gps");
+    gps["minDistance"] = nodeConfig.gpsMinDistanceM;
+    gps["maxSilence"] = nodeConfig.gpsMaxSilenceS;
 }
 
 bool authEnabled()
 {
     xSemaphoreTake(configLock, portMAX_DELAY);
-    bool on = nodeConfig.authPassword.length() > 0;
+    bool on = nodeConfig.authHash.length() > 0;
+    xSemaphoreGive(configLock);
+    return on;
+}
+
+bool mqttAuthRequired()
+{
+    xSemaphoreTake(configLock, portMAX_DELAY);
+    bool on = nodeConfig.mqttAuth && nodeConfig.authHash.length() > 0;
     xSemaphoreGive(configLock);
     return on;
 }
 
 bool checkCredentials(const char *user, const char *password)
 {
+    if (!user || !password)
+        return false;
     xSemaphoreTake(configLock, portMAX_DELAY);
-    bool ok = nodeConfig.authPassword.length() == 0 ||
-              (user && password && nodeConfig.authUser == user && nodeConfig.authPassword == password);
+    if (!verifiedKeySet) // first use is after WiFi start: esp_fill_random() is a true RNG then
+    {
+        esp_fill_random(verifiedKey, sizeof(verifiedKey));
+        verifiedKeySet = true;
+    }
+    String record = nodeConfig.authHash;
+    bool userOk = nodeConfig.authUser == user; // the user name is not secret
+    uint32_t generation = authGeneration;
     xSemaphoreGive(configLock);
-    return ok;
+    if (record.length() == 0 || !userOk)
+        return false;
+
+    uint8_t tag[32];
+    bool cached = false;
+    credentialTag(user, password, tag);
+    xSemaphoreTake(configLock, portMAX_DELAY);
+    for (int i = 0; i < verifiedCount && generation == authGeneration; i++)
+        cached |= authEqual(tag, verified[i], sizeof(tag));
+    xSemaphoreGive(configLock);
+    if (cached)
+        return true;
+
+    // Slow path outside the lock: PBKDF2 (~AUTH_PBKDF2_TARGET_MS)
+    if (!authHashVerify(password, record.c_str()))
+        return false;
+    xSemaphoreTake(configLock, portMAX_DELAY);
+    if (generation == authGeneration)
+    {
+        memcpy(verified[verifiedNext], tag, sizeof(tag));
+        verifiedNext = (verifiedNext + 1) % VERIFIED_SLOTS;
+        if (verifiedCount < VERIFIED_SLOTS)
+            verifiedCount++;
+    }
+    xSemaphoreGive(configLock);
+    return true;
 }
 
 bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequired)
 {
     NodeConfig next = nodeConfig;
-    bool wifiChanged = false, loraChanged = false;
+    bool wifiChanged = false, loraChanged = false, networkChanged = false;
 
     JsonObjectConst wifi = in["wifi"];
     if (!wifi.isNull())
@@ -322,10 +487,37 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
             String v = auth["password"].as<String>();
             if (v.length() < 8 || v.length() > 64)
                 return error = "auth.password: 8-64 characters", false;
-            next.authPassword = v;
+            if (!hashPassword(v, next.authHash))
+                return error = "auth.password: hashing failed", false;
         }
         if (auth["disable"] == true)
-            next.authPassword = "";
+            next.authHash = ""; // open access again
+    }
+    // MQTT login uses the admin user/password, so it needs one (removing it opens the broker).
+    if (mqtt["auth"] == true && next.authHash.length() == 0)
+        return error = "mqtt.auth: set an admin password first", false;
+    if (mqtt.containsKey("auth"))
+        next.mqttAuth = mqtt["auth"] | false;
+    if (next.authHash.length() == 0)
+        next.mqttAuth = false;
+
+    JsonObjectConst gps = in["gps"];
+    if (!gps.isNull())
+    {
+        if (gps.containsKey("minDistance"))
+        {
+            long v = gps["minDistance"] | -1L;
+            if (v != 0 && (v < 10 || v > 100000))
+                return error = "gps.minDistance: 0 (off) or 10-100000 m", false;
+            next.gpsMinDistanceM = v;
+        }
+        if (gps.containsKey("maxSilence"))
+        {
+            long v = gps["maxSilence"] | -1L;
+            if (v != 0 && (v < 60 || v > 86400))
+                return error = "gps.maxSilence: 0 (never) or 60-86400 s", false;
+            next.gpsMaxSilenceS = v;
+        }
     }
 
     JsonObjectConst lora = in["lora"];
@@ -381,6 +573,12 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
         }
         if (lora.containsKey("adr"))
             next.adr = lora["adr"] | true;
+        if (lora.containsKey("singleChannel"))
+        {
+            bool v = lora["singleChannel"] | false;
+            networkChanged |= v != next.singleChannel; // same keys, another network: new join
+            next.singleChannel = v;
+        }
         if (lora.containsKey("linkCheckEvery"))
         {
             int v = lora["linkCheckEvery"] | -1;
@@ -415,22 +613,35 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
         p.remove("nwk_key");
     p.putULong("interval", next.uplinkIntervalS);
     p.putBool("adr", next.adr);
+    p.putBool("single_ch", next.singleChannel);
     p.putUShort("lc_every", next.linkCheckEvery);
     p.putUChar("lc_maxfail", next.linkCheckMaxFail);
     p.putUChar("ap_chan", next.apChannel);
     p.putString("mqtt_pfx", next.mqttPrefix);
     p.putULong("status_int", next.statusIntervalS);
+    p.putBool("mqtt_auth", next.mqttAuth);
     p.putString("auth_user", next.authUser);
-    p.putString("auth_pw", next.authPassword);
+    p.putString("auth_hash", next.authHash);
+    p.putULong("gps_mindist", next.gpsMinDistanceM);
+    p.putULong("gps_maxsil", next.gpsMaxSilenceS);
     p.end();
 
     if (loraChanged)
         clearLoraPersistence(); // different device: old session/nonces are meaningless
+    else if (networkChanged)
+        clearLoraPersistence(true); // keep the DevNonce counter: the server remembers used nonces
 
+    bool authChanged = next.authUser != nodeConfig.authUser || next.authHash != nodeConfig.authHash;
     xSemaphoreTake(configLock, portMAX_DELAY);
     nodeConfig = next;
+    if (authChanged)
+    {
+        authGeneration++;
+        verifiedCount = 0;
+    }
     xSemaphoreGive(configLock);
-    applyAuthConfig(); // web.cpp: HTTP middleware follows the new credentials immediately
-    rebootRequired = wifiChanged || loraChanged;
+    if (authChanged)
+        applyAuthConfig(); // web.cpp: log out all browser sessions
+    rebootRequired = wifiChanged || loraChanged || networkChanged;
     return true;
 }
