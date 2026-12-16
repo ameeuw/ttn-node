@@ -12,7 +12,7 @@
 #
 # Release builds (TTN_NODE_RELEASE=1): the key file is always keyfiles/lorawan-keys_example.h
 # (all-zero keys, no WiFi or admin password), whatever key files exist locally. The device is
-# then configured in its web UI. See scripts/pio_release.py for the release images.
+# then configured in its web UI. See release/pio_release.py for the release images.
 Import("env")
 
 import os
