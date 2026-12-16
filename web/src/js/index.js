@@ -98,6 +98,9 @@ window.app = () => ({
   config: {},
   form: { wifi: {}, lora: {}, mqtt: {}, auth: {}, gps: {} },
   rebootRequired: false,
+  rebootPlan: null, // {viaAp, next[]} from GET /api/reboot: what a reboot does, where the board is afterwards
+  rebooting: null, // {lines[], viaAp, since, back}: reboot requested, shown until the board answers again
+  dialog: null, // {text, lines[], ok, resolve}: in-page confirmation, see ask()
   uplink: { fPort: 1, hex: "01" },
   payloadDefs: [], // saved payload definitions (set by the Payloads tab), for decoding uplinks
   gps: null,
@@ -239,8 +242,20 @@ window.app = () => ({
   sendUplink() {
     return this.run(() => post("/api/lora/uplink", { fPort: this.uplink.fPort, hex: this.uplink.hex.replace(/[\s:]/g, "") }), "Uplink queued").then(() => this.refresh());
   },
-  rejoin() {
-    if (!confirm("Forget the current session and join again?")) return;
+  // In-page confirmation instead of window.confirm(): the captive-portal window that phones and
+  // laptops open on the setup access point shows no JavaScript dialogs, confirm() just returns
+  // false there and the button seems dead.
+  ask(text, { ok = "OK", lines = [] } = {}) {
+    this.dialog?.resolve(false);
+    return new Promise((resolve) => (this.dialog = { id: Math.random(), text, ok, lines, resolve }));
+  },
+  answer(yes) {
+    const d = this.dialog;
+    this.dialog = null;
+    d?.resolve(yes);
+  },
+  async rejoin() {
+    if (!(await this.ask("Forget the current session and join again?", { ok: "Rejoin" }))) return;
     return this.run(() => post("/api/lora/rejoin"), "Rejoin requested").then(() => this.refresh());
   },
   async saveConfig(section) {
@@ -265,13 +280,64 @@ window.app = () => ({
     const res = await this.run(() => post("/api/config", body), "Saved");
     if (res?.ok) {
       this.rebootRequired = this.rebootRequired || res.rebootRequired;
+      if (this.rebootRequired) await this.loadRebootPlan(); // the "Saved" card says what the reboot does
       if (section === "auth") await this.checkSession(); // a new password logs this browser in
       await this.loadConfig();
     }
   },
-  reboot() {
-    if (!confirm("Reboot the device now?")) return;
-    return this.run(() => post("/api/reboot"), "Rebooting… the page reconnects automatically").then(() => (this.rebootRequired = false));
+  async loadRebootPlan() {
+    this.rebootPlan = await api("/api/reboot").catch(() => null);
+    return this.rebootPlan?.next || [];
+  },
+  // confirmed = the button sits next to the explanation already (the "Saved" card).
+  async reboot(confirmed = false) {
+    if (!confirmed) {
+      // The question is on the page at once; the steps are filled in when the board has answered.
+      const answer = this.ask("Reboot the device now?", { ok: "Reboot", lines: this.rebootPlan?.next || [] });
+      const id = this.dialog.id;
+      this.loadRebootPlan().then((lines) => this.dialog?.id === id && (this.dialog.lines = lines));
+      if (!(await answer)) return;
+    }
+    const res = await this.run(() => post("/api/reboot"));
+    if (!res?.ok) return;
+    this.rebootRequired = false;
+    const id = Date.now();
+    this.rebooting = { id, lines: res.next || [], viaAp: !!res.viaAp, since: id, back: false };
+    this.watchReboot(id);
+  },
+  // The board restarts 1 s after the request. It is back when it answers with an uptime shorter
+  // than the time since the request (or asks for a login: sessions do not survive a reboot).
+  // A client on the setup access point usually never sees that (the access point drops, the
+  // phone changes network): the steps stay on the page until the user closes them.
+  async watchReboot(id) {
+    const mine = () => this.rebooting?.id === id;
+    while (mine() && !this.rebooting.back) {
+      await new Promise((done) => setTimeout(done, 2000));
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 3000);
+      try {
+        const res = await fetch("/api/status/system", { signal: ctl.signal });
+        const back = res.status === 401 || (await res.json()).uptimeMs < Date.now() - id;
+        if (mine()) this.rebooting.back = back;
+      } catch (e) {
+        // restarting, or out of reach
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    if (!mine()) return; // closed by the user
+    await this.checkSession();
+    if (this.session.access) await this.loadConfig();
+    this.refresh();
+  },
+  rebootHint() {
+    const r = this.rebooting;
+    if (!r) return "";
+    if (r.back) return "It answers again from this page.";
+    if (this.now - r.since < 30000) return "Waiting for the board to answer again…";
+    return r.viaAp
+      ? "The board does not answer this page. If your device has left the access point, follow the steps above."
+      : "The board does not answer this page yet. If its address or network changed, follow the steps above.";
   },
   setTime() {
     // The device keeps UTC; the UI shows local time.

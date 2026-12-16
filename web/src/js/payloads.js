@@ -189,8 +189,8 @@ export function payloadEditor() {
       this.draft.splice(this.sel + 1, 0, d);
       this.select(this.sel + 1);
     },
-    removePayload() {
-      if (!confirm(`Remove payload '${this.current.id}'? (Takes effect when saved.)`)) return;
+    async removePayload() {
+      if (!(await this.ask(`Remove payload '${this.current.id}'? (Takes effect when saved.)`, { ok: "Remove" }))) return;
       this.draft.splice(this.sel, 1);
       this.sel = Math.max(0, this.sel - 1);
     },
@@ -230,7 +230,7 @@ export function payloadEditor() {
       if (res?.ok) await this.loadPayloads();
     },
     async resetDefaults() {
-      if (!confirm("Replace all payload definitions with the built-in defaults?")) return;
+      if (!(await this.ask("Replace all payload definitions with the built-in defaults?", { ok: "Replace" }))) return;
       const res = await this.run(() => post("/api/payloads/defaults"), "Defaults restored");
       if (res?.ok) await this.loadPayloads();
     },

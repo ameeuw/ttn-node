@@ -47,9 +47,14 @@ Two ways to get the firmware onto a board: the prebuilt images of a
 2. **Firmware:** `pio run -e <env> -t upload`
 3. **Web UI:** `pio run -e <env> -t uploadfs` – builds `web/` with npm (Node.js needed) into
    `data/` and flashes it to LittleFS.
-4. Connect to the access point (default `LUDWIG`, open unless a password is set) and open
+4. Connect to the access point (default `LUDWIG`; `conode_dev` for `ttgo-lora32-v2` and
+   `lolin_d32`, `LOPY_0002` for `lopy`; open unless a password is set) and open
    http://192.168.4.1 – or, with station mode, `http://<hostname>.local`. Set an admin password
    under Settings → Authentication before joining a shared network (see [Security](#security)).
+   WiFi settings saved in the web UI apply at the next reboot ("Reboot now" on the page, which
+   lists what happens): the board joins the network, the access point drops for the restart
+   (your phone returns to its usual WiFi) and then stays on as a way back. The access point
+   keeps its name unless "Access point name" is changed.
 5. No keys in the key file? Enter them under Settings → LoRaWAN and reboot; until then the
    board stays silent (see [Without keys](#without-keys)).
 
@@ -131,7 +136,8 @@ By hand: `esptool --chip auto write-flash 0x0 ttn-node-<env>.factory.bin`.
 
 **No keys in the images.** Release builds always use `keyfiles/lorawan-keys_example.h`
 (all-zero LoRaWAN keys, no WiFi or admin password). After flashing, connect to the access point
-(`LUDWIG`, open), open http://192.168.4.1 and enter the keys of the TTN device under Settings;
+(open; `LUDWIG`, on the TTGO LoRa32 `conode_dev`, on the LoPy `LOPY_0002`), open
+http://192.168.4.1 and enter the keys of the TTN device under Settings;
 then set an access point and an admin password. Until keys are entered the node
 [transmits nothing](#without-keys); it joins after the reboot that follows saving the keys, so
 attach the antenna before that (T-Beam 1W!).

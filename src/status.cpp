@@ -210,10 +210,10 @@ void systemStatusJson(JsonObject out)
     wifi["mac"] = WiFi.macAddress();
     xSemaphoreTake(configLock, portMAX_DELAY);
     wifi["hostname"] = nodeConfig.hostname;
-    String apSsid = nodeConfig.apSsid, staSsid = nodeConfig.staSsid;
+    String staSsid = nodeConfig.staSsid;
     xSemaphoreGive(configLock);
     JsonObject ap = wifi.createNestedObject("ap");
-    ap["ssid"] = apSsid;
+    ap["ssid"] = WiFi.softAPSSID(); // the name on air; a renamed access point (Settings) starts at the next boot
     ap["ip"] = WiFi.softAPIP().toString();
     ap["channel"] = WiFi.channel();
     ap["clients"] = WiFi.softAPgetStationNum();

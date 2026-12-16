@@ -60,7 +60,32 @@
       x-text="toast.text"
     ></div>
 
-    <!-- Login (GET /api/session) -->
+    <!-- Confirmation inside the page: captive-portal windows show no JavaScript dialogs (ask() in index.js) -->
+    <div x-show="dialog" style="display: none" class="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/60 p-4" role="dialog" aria-modal="true" data-test="dialog" @keydown.escape.window="answer(false)">
+      <div class="card w-full max-w-md space-y-3 shadow-xl">
+        <p class="font-semibold" x-text="dialog?.text"></p>
+        <ul class="list-disc space-y-1 pl-5" x-show="dialog?.lines?.length">
+          <template x-for="line in dialog?.lines || []" :key="line"><li x-text="line"></li></template>
+        </ul>
+        <div class="flex justify-end gap-2">
+          <button class="btn-sm" @click="answer(false)">Cancel</button>
+          <button class="btn btn-warn" @click="answer(true)" x-text="dialog?.ok"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Reboot requested: what happens next, until the board answers again or the user closes it -->
+    <div x-show="rebooting" style="display: none" class="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/60 p-4" role="status" data-test="rebooting">
+      <div class="card w-full max-w-md space-y-3 shadow-xl">
+        <p class="font-semibold" x-text="rebooting?.back ? 'The board is back' : 'The board is restarting'"></p>
+        <ul class="list-disc space-y-1 pl-5" x-show="rebooting?.lines?.length">
+          <template x-for="line in rebooting?.lines || []" :key="line"><li x-text="line"></li></template>
+        </ul>
+        <p class="hint" x-text="rebootHint()"></p>
+        <div class="flex justify-end"><button class="btn-sm" @click="rebooting = null">Close</button></div>
+      </div>
+    </div>
+
     <div x-show="session.checked && !session.access" class="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/60 p-4">
       <form x-show="session.authEnabled" class="card w-full max-w-sm space-y-3" @submit.prevent="doLogin()">
         <h2>Log in</h2>
@@ -630,28 +655,31 @@
 
       <!-- ================= Settings ================= -->
       <section x-show="tab === 'settings'" class="space-y-4">
-        <div x-show="rebootRequired" class="card flex flex-wrap items-center gap-3 border-amber-500">
-          <span>Saved. The new settings take effect after a reboot.</span>
-          <button class="btn btn-warn" @click="reboot()">Reboot now</button>
+        <div x-show="rebootRequired" class="card space-y-3 border-amber-500" data-test="saved-card">
+          <p><b>Saved.</b> The new settings take effect after a reboot:</p>
+          <ul class="list-disc space-y-1 pl-5" x-show="rebootPlan?.next?.length">
+            <template x-for="line in rebootPlan?.next || []" :key="line"><li x-text="line"></li></template>
+          </ul>
+          <button class="btn btn-warn" :disabled="busy" @click="reboot(true)">Reboot now</button>
         </div>
 
         <div class="grid gap-4 lg:grid-cols-2">
           <form class="card space-y-3" @submit.prevent="saveConfig('wifi')">
             <h2>WiFi</h2>
             <div class="flex gap-3">
-              <label class="field flex-1">Access point name<input x-model="form.wifi.apSsid" required maxlength="32" /></label>
+              <label class="field flex-1">Access point name<input x-model="form.wifi.apSsid" required maxlength="32" autocomplete="off" /></label>
               <label class="field w-24">Channel<input type="number" min="1" max="11" x-model.number="form.wifi.apChannel" /></label>
             </div>
             <label class="field">Access point password
-              <input type="password" x-model="form.wifi.apPassword" minlength="8" maxlength="63"
+              <input type="password" x-model="form.wifi.apPassword" minlength="8" maxlength="63" autocomplete="new-password"
                      :placeholder="config.wifi?.apPasswordSet ? 'unchanged' : 'none (open access point)'" />
             </label>
             <label class="flex items-center gap-2" x-show="config.wifi?.apPasswordSet">
               <input type="checkbox" x-model="form.wifi.apOpen" /> remove password (open access point)
             </label>
-            <label class="field">Join network (SSID, empty = off)<input x-model="form.wifi.staSsid" maxlength="32" /></label>
+            <label class="field">Join network (SSID, empty = off)<input x-model="form.wifi.staSsid" maxlength="32" autocomplete="off" /></label>
             <label class="field">Network password
-              <input type="password" x-model="form.wifi.staPassword" :placeholder="config.wifi?.staPasswordSet ? 'unchanged' : ''" />
+              <input type="password" x-model="form.wifi.staPassword" autocomplete="new-password" :placeholder="config.wifi?.staPasswordSet ? 'unchanged' : ''" />
             </label>
             <label class="field">Hostname (http://&lt;hostname&gt;.local)<input x-model="form.wifi.hostname" required maxlength="32" /></label>
             <button class="btn" :disabled="busy">Save WiFi</button>

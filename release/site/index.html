@@ -77,17 +77,30 @@
         <h2>After flashing</h2>
         <ol>
           <li>
-            The images contain no LoRaWAN keys and no passwords. The board opens the WiFi access point
-            <code>LUDWIG</code> (no password).
+            The images contain no LoRaWAN keys and no passwords. The board opens an open WiFi access point (no
+            password). It is called <code>LUDWIG</code>; two boards have their own name: <code>conode_dev</code>
+            (TTGO LoRa32) and <code>LOPY_0002</code> (LoPy). After flashing without erase the access point keeps
+            the name and password it had.
           </li>
-          <li>Connect to it and open <a href="http://192.168.4.1">http://192.168.4.1</a>.</li>
+          <li>
+            Connect to it and open <a href="http://192.168.4.1">http://192.168.4.1</a>. The sign-in window that
+            phones and laptops open by themselves on such a network works as well.
+          </li>
           <li>
             In Settings, enter the JoinEUI, DevEUI and AppKey of the device from the TTN console, then set an access
-            point password and an admin password.
+            point password and an admin password. Optional: a WiFi network the board joins ("Join network"). The
+            access point keeps its name unless you change "Access point name".
           </li>
           <li>
-            Reboot the board. Until keys are saved it transmits nothing and shows "No LoRaWAN keys"; after the
-            reboot it joins the network. Attach the antenna before this step.
+            Reboot the board with the button on the page; the page lists what happens next. WiFi and LoRaWAN
+            settings apply at the reboot. Until keys are saved the board transmits nothing and shows "No LoRaWAN
+            keys"; after the reboot it joins the network. Attach the antenna before this step.
+          </li>
+          <li>
+            With a WiFi network set, the access point drops during the restart and your phone or computer
+            returns to its usual WiFi. Find the board in that network at <code>http://&lt;hostname&gt;.local</code>
+            (the hostname is shown in Settings) or at the IP address on its display. The access point stays on
+            as a way back: <a href="http://192.168.4.1">http://192.168.4.1</a>.
           </li>
         </ol>
       </section>
