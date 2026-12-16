@@ -97,6 +97,16 @@ void loraStatusJson(JsonObject out)
     queue["uplink"] = uxQueueMessagesWaiting(uplinkQueue);
     queue["downlink"] = uxQueueMessagesWaiting(downlinkQueue);
 
+    JsonObject retry = out.createNestedObject("retry");
+    retry["maxRetries"] = LORAWAN_UPLINK_RETRIES; // 0 = off
+    retry["maxAgeS"] = LORAWAN_UPLINK_RETRY_MAX_AGE_SECONDS;
+    retry["pending"] = st.retryPending;
+    retry["queued"] = st.retry.queued;
+    retry["retried"] = st.retry.retried;
+    retry["succeeded"] = st.retry.succeeded;
+    retry["superseded"] = st.retry.superseded;
+    retry["dropped"] = st.retry.dropped;
+
     getLoraEventsJson(out.createNestedArray("events"));
 }
 
