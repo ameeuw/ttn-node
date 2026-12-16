@@ -247,7 +247,7 @@ window.app = () => ({
   // false there and the button seems dead.
   ask(text, { ok = "OK", lines = [] } = {}) {
     this.dialog?.resolve(false);
-    return new Promise((resolve) => (this.dialog = { text, ok, lines, resolve }));
+    return new Promise((resolve) => (this.dialog = { id: Math.random(), text, ok, lines, resolve }));
   },
   answer(yes) {
     const d = this.dialog;
@@ -291,7 +291,13 @@ window.app = () => ({
   },
   // confirmed = the button sits next to the explanation already (the "Saved" card).
   async reboot(confirmed = false) {
-    if (!confirmed && !(await this.ask("Reboot the device now?", { ok: "Reboot", lines: await this.loadRebootPlan() }))) return;
+    if (!confirmed) {
+      // The question is on the page at once; the steps are filled in when the board has answered.
+      const answer = this.ask("Reboot the device now?", { ok: "Reboot", lines: this.rebootPlan?.next || [] });
+      const id = this.dialog.id;
+      this.loadRebootPlan().then((lines) => this.dialog?.id === id && (this.dialog.lines = lines));
+      if (!(await answer)) return;
+    }
     const res = await this.run(() => post("/api/reboot"));
     if (!res?.ok) return;
     this.rebootRequired = false;
