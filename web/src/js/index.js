@@ -559,6 +559,7 @@ window.app = () => ({
     const heapUsed = m.heap.size - m.heap.free;
     const features = Object.entries(s.chip.features).filter(([, v]) => v).map(([k]) => k.toUpperCase()).join(", ");
     return [
+      ...(s.firmware ? [{ label: "Firmware", value: s.firmware.version, hint: `build ${s.firmware.env}` }] : []),
       { label: "Chip", value: `${s.chip.model} rev ${s.chip.revision}`, hint: `${s.chip.cores} cores, ${s.chip.cpuMHz} MHz, ${features}` },
       { label: "Uptime", value: duration(this.uptimeMs), hint: `last reset: ${s.reset.reason}${s.reset.wakeup ? `, wake-up: ${s.reset.wakeup}` : ""}` },
       { label: "WiFi (station)", value: s.wifi.sta ? (s.wifi.sta.connected ? s.wifi.sta.ip : "not connected") : "off", hint: s.wifi.sta ? `${s.wifi.sta.ssid}${s.wifi.sta.connected ? `, ${s.wifi.sta.rssi} dBm` : ""}` : "no network configured" },
