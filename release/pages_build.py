@@ -10,7 +10,7 @@ served from the Pages site itself. Input is a directory the Pages workflow fills
 
 Output (default _site/):
 
-    index.html, flasher.js, flasher.css          copied from release/site/
+    index.html, flasher.js, flasher.css, boards/ copied from release/site/
     esp-web-tools/                                ESP Web Tools, vendored from its npm package
     releases.json                                 index the page reads
     firmware/<tag>/<env>/manifest.json            ESP Web Tools manifest
@@ -119,6 +119,10 @@ def build_board(tag, board, src_dir, out_dir, repo):
     if sha256(image) != meta["factory"]["sha256"]:
         fail("%s/%s: sha256 of the factory image does not match its metadata" % (tag, env))
 
+    features = meta.get("features")
+    if features is not None:
+        features = [{"id": str(f["id"]), "label": str(f["label"])} for f in features]
+
     os.makedirs(out_dir)
     parts, end = [], 0
     for part in sorted(meta["parts"], key=lambda p: p["offset"]):
@@ -164,6 +168,8 @@ def build_board(tag, board, src_dir, out_dir, repo):
         "manifest": "firmware/%s/%s/manifest.json" % (tag, env),
         "chipFamily": meta["chipFamily"],
         "flashSize": meta.get("flashSize"),
+        # deduced from the build by release/pio_release.py; None for releases made before that
+        "features": features,
         "version": meta.get("version"),
         "parts": parts,
         "bytes": sum(p["size"] for p in parts),
@@ -175,12 +181,38 @@ def build_board(tag, board, src_dir, out_dir, repo):
     }
 
 
+IMAGE_TYPES = (".webp", ".jpg", ".jpeg", ".png", ".svg")
+
+
+def board_entry(board):
+    """What the page needs of a board in boards.json. The picture is optional."""
+    entry = {
+        "env": board["env"],
+        "title": board["title"],
+        "summary": board.get("summary", ""),
+        "notes": board.get("notes", []),
+        "image": None,
+        "imageAlt": board.get("imageAlt") or "Photo of the " + board["title"],
+    }
+    image = board.get("image")
+    if image:
+        folder, _, name = image.rpartition("/")
+        if folder != "boards" or not SAFE_NAME.match(name) or not name.lower().endswith(IMAGE_TYPES):
+            fail("boards.json: image of %s must be boards/<file> (%s)" % (board["env"], ", ".join(IMAGE_TYPES)))
+        if not os.path.isfile(os.path.join(HERE, "site", "boards", name)):
+            fail("boards.json: %s of %s is not in release/site/" % (image, board["env"]))
+        entry["image"] = image
+    return entry
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--input", required=True, help="directory with releases.json and <tag>/ asset folders")
     parser.add_argument("--output", default="_site", help="site directory to create (default: _site)")
     parser.add_argument("--repo", default="ameeuw/ttn-node", help="GitHub repository, for links")
     parser.add_argument("--list-tags", action="store_true", help="only print the tags whose assets are needed")
+    parser.add_argument("--require-features", action="store_true",
+                        help="fail when a board of the newest release has no feature list (CI)")
     parser.add_argument("--esp-web-tools", metavar="TGZ", help="npm package tarball instead of downloading it")
     args = parser.parse_args()
 
@@ -227,11 +259,19 @@ def main():
         )
         print("%s: %s" % (tag, ", ".join(entries)))
 
+    if args.require_features:
+        if not releases:
+            fail("--require-features: no release with images")
+        for board in boards:
+            entry = releases[0]["boards"].get(board["env"])
+            if not entry or not entry["features"]:
+                fail("--require-features: %s of %s has no feature list" % (board["env"], releases[0]["tag"]))
+
     index = {
         "generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "repo": args.repo,
         "maxReleases": MAX_RELEASES,
-        "boards": [{k: b[k] for k in ("env", "title", "summary", "notes")} for b in boards],
+        "boards": [board_entry(b) for b in boards],
         "releases": releases,
     }
     with open(os.path.join(args.output, "releases.json"), "w") as fp:

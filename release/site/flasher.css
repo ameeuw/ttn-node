@@ -81,10 +81,45 @@ section > :last-child {
 }
 .boards label {
   display: block;
-  padding: 0.65rem 0.8rem;
+  padding: 0.65rem 0.8rem 0.75rem;
   border: 1px solid var(--line);
   border-radius: 8px;
   cursor: pointer;
+}
+/* Board picture: any aspect ratio fits into a 8:5 box without being cropped. */
+.boards img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 8 / 5;
+  margin-bottom: 0.55rem;
+  border-radius: 6px;
+  background: var(--bg);
+  object-fit: contain;
+}
+.boards img.placeholder {
+  opacity: 0.55;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  margin: 0;
+  padding: 0.05rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+.chips li.none {
+  border-style: dashed;
+  color: var(--muted);
 }
 .boards label:has(input:checked) {
   border-color: var(--accent);

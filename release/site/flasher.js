@@ -23,10 +23,23 @@ function selectedRelease() {
   return index.releases.find((r) => r.tag === $("release").value);
 }
 
+// Feature chips of one board in one release. Releases made before the build deduced the
+// features have none: then only chip and flash size are shown.
+function chips(image) {
+  if (!image) return [el("li", "no image in this release", { class: "none" })];
+  const labels = [image.chipFamily, `${image.flashSize} flash`.replace(/(\d)MB/, "$1 MB")];
+  for (const feature of image.features || []) labels.push(feature.label);
+  return labels.map((label) => el("li", label));
+}
+
 function update() {
   const board = selectedBoard();
   const release = selectedRelease();
   const image = board && release ? release.boards[board.env] : null;
+
+  for (const b of index.boards) {
+    document.getElementById(`chips-${b.env}`).replaceChildren(...chips(release.boards[b.env]));
+  }
 
   const notes = $("board-notes");
   notes.replaceChildren(...board.notes.map((note) => el("li", note)));
@@ -43,7 +56,7 @@ function update() {
   if (release) {
     const date = new Date(release.published).toISOString().slice(0, 10);
     info.append(`Published ${date}. `, el("a", "Release notes", { href: release.url }));
-    if (image) info.append(` · ${image.chipFamily}, ${image.flashSize} flash, ${mb(image.bytes)} to write`);
+    if (image) info.append(` · ${mb(image.bytes)} to write`);
   }
 
   const install = $("install");
@@ -72,7 +85,18 @@ function render() {
   for (const board of index.boards) {
     const label = el("label");
     const input = el("input", undefined, { type: "radio", name: "board", value: board.env });
-    label.append(input, el("strong", board.title), el("span", board.summary));
+    const picture = el("img", undefined, {
+      src: board.image || "boards/placeholder.svg",
+      alt: board.image ? board.imageAlt : "",
+      width: 320,
+      height: 200,
+      loading: "lazy",
+      decoding: "async",
+    });
+    if (!board.image) picture.classList.add("placeholder");
+    label.append(input, picture, el("strong", board.title));
+    if (board.summary) label.append(el("span", board.summary));
+    label.append(el("ul", undefined, { class: "chips", id: `chips-${board.env}` }));
     boards.append(label);
   }
 

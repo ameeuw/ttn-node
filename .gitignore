@@ -25,3 +25,4 @@ web/build/
 # Release images (pio run -t release) and the generated web flasher site
 dist/
 _site/
+__pycache__/

@@ -7,19 +7,29 @@
 #   dist/ttn-node-<env>.bin          app image (flash at the app offset)
 #   dist/ttn-node-<env>.littlefs.bin web UI file system image
 #   dist/ttn-node-<env>.factory.bin  everything in one image for offset 0x0
-#   dist/ttn-node-<env>.json         what is where (offsets, sizes, sha256), read by
-#                                    release/pages_build.py for the web flasher
+#   dist/ttn-node-<env>.json         what is where (offsets, sizes, sha256) and the features
+#                                    of the board, read by release/pages_build.py for the
+#                                    web flasher
+#
+# The features (radio chip, GPS, PMU, display ...) are not typed by hand: the compiler of the
+# environment preprocesses release/features-probe.h and the board's board.cpp with all flags
+# of the environment, see release/features.py.
 #
 # Offsets come from PlatformIO itself (the values `pio run -t upload` uses) and from the env's
 # partition table. Set TTN_NODE_RELEASE=1 and TTN_NODE_VERSION=<tag> for a real release build
 # (see extra_script.py); the release workflow does.
 Import("env")
+Import("projenv")  # the environment the project sources are compiled with
 
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.join(env.subst("$PROJECT_DIR"), "release"))
+import features as board_features
 
 CHIP_FAMILY = {  # ESP Web Tools names
     "esp32": "ESP32",
@@ -64,6 +74,43 @@ def sha256(path):
     return h.hexdigest()
 
 
+def preprocess(path):
+    """Preprocessor output of `path` with the flags the project sources are compiled with."""
+    cmd = [projenv.subst("$CXX"), "-E", "-x", "c++"]
+    # without -MMD: no dependency files next to the project
+    cmd += [f for f in shlex.split(projenv.subst("$CCFLAGS $CXXFLAGS")) if f not in ("-MMD", "-MD", "-MP")]
+    for define in projenv.get("CPPDEFINES", []):
+        # "NAME", ("NAME", value) or {"NAME": value}; values are written as for a shell
+        pairs = define.items() if isinstance(define, dict) else [define if isinstance(define, (tuple, list)) else (define,)]
+        for pair in pairs:
+            text = "=".join(projenv.subst(str(item)) for item in pair if item is not None)
+            cmd.append("-D" + " ".join(shlex.split(text)))
+    cmd += ["-I" + projenv.subst(str(d)) for d in projenv.get("CPPPATH", [])]
+    result = subprocess.run(cmd + [path], capture_output=True, text=True, cwd=projenv.subst("$PROJECT_DIR"))
+    if result.returncode != 0:
+        sys.exit("release: preprocessing %s failed:\n%s" % (path, result.stderr[-2000:]))
+    return result.stdout
+
+
+def deduce_features():
+    project = projenv.subst("$PROJECT_DIR")
+    # The board folder is the one on the include path (-I src/boards/<name>, platformio.ini).
+    folders = [
+        projenv.subst(str(d)) for d in projenv.get("CPPPATH", [])
+        if os.path.isfile(os.path.join(project, projenv.subst(str(d)), "board-config.h"))
+        or os.path.isfile(os.path.join(projenv.subst(str(d)), "board-config.h"))
+    ]
+    if len(folders) != 1:
+        sys.exit("release: expected one board folder on the include path, found %r" % folders)
+    board_cpp = os.path.join(project, folders[0], "board.cpp")
+    try:
+        probe = board_features.parse_probe(preprocess(os.path.join(project, "release", "features-probe.h")))
+        board = board_features.parse_board_source(preprocess(board_cpp))
+        return board_features.feature_list(probe, board)
+    except board_features.FeatureError as error:
+        sys.exit("release: %s" % error)
+
+
 def build_release(source, target, env):
     build_dir = env.subst("$BUILD_DIR")
     pioenv = env.subst("$PIOENV")
@@ -74,6 +121,8 @@ def build_release(source, target, env):
     flash_size = board.get("build.flash_size", board.get("upload.flash_size", "4MB"))
     dist = os.path.join(env.subst("$PROJECT_DIR"), "dist")
     base = "ttn-node-" + pioenv
+
+    feature_list = deduce_features()
 
     partitions = read_partitions(env.subst("$PARTITIONS_TABLE_CSV"))
     app = next(p for p in partitions if p["subtype"] == "ota_0")
@@ -162,6 +211,7 @@ def build_release(source, target, env):
         "chip": mcu,
         "chipFamily": CHIP_FAMILY.get(mcu, mcu.upper()),
         "flashSize": flash_size,
+        "features": feature_list,
         "factory": {"file": base + ".factory.bin", "offset": 0, "size": len(image), "sha256": sha256(factory)},
         "parts": meta_parts,
         "partitions": partitions,
@@ -171,6 +221,7 @@ def build_release(source, target, env):
         fp.write("\n")
 
     print("release: %s %s (%s, %s flash)" % (pioenv, meta["version"], meta["chipFamily"], flash_size))
+    print("release:   features: " + ", ".join(f["label"] for f in feature_list))
     for entry in meta_parts:
         print("release:   0x%06x  %-12s %8d bytes" % (entry["offset"], entry["name"], entry["size"]))
     print("release:   factory image %d bytes -> dist/%s" % (len(image), base + ".factory.bin"))
