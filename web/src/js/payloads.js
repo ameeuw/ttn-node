@@ -2,15 +2,7 @@
 // encoding against current or pasted source data, export the TTN uplink formatter.
 // Nested Alpine component inside app(): uses the parent's run(), notify(), busy, tab.
 import * as codec from "../../../payload-formatters/src/codec";
-
-const api = (path, options) =>
-  fetch(path, options).then(async (res) => {
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || `${res.status} ${res.statusText}`);
-    return body;
-  });
-const post = (path, body) =>
-  api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+import { api, post } from "./api";
 
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const PSEUDO = [

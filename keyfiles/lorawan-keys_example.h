@@ -54,6 +54,13 @@
 // #define WIFI_STA_PASSWORD "<password>"
 // #define WIFI_HOSTNAME "<hostname>"
 
+// Admin password for the web UI/API (min. 8 characters). Without it the UI/API are open until
+// one is set in the web UI. Hashed into flash on the first boot; ignored once a password is
+// stored there. MQTT_AUTH true: the MQTT broker also requires this user/password.
+// #define AUTH_USER "admin"
+// #define AUTH_PASSWORD "<password>"
+// #define MQTT_AUTH true
+
 // -----------------------------------------------------------------------------
 // OTAA (default)
 // -----------------------------------------------------------------------------
