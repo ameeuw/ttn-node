@@ -1,0 +1,46 @@
+{
+  "_comment": "Boards that get release images: the release and CI workflows build exactly these PlatformIO environments, and the web flasher (release/site) lists them in this order.",
+  "boards": [
+    {
+      "env": "tbeam",
+      "title": "TTGO T-Beam (v1.x)",
+      "summary": "ESP32, SX1276, GPS, OLED, 4 MB flash",
+      "notes": []
+    },
+    {
+      "env": "tbeam-1w",
+      "title": "LilyGO T-Beam 1W",
+      "summary": "ESP32-S3, SX1262 with 1 W amplifier, GPS, OLED, 16 MB flash",
+      "notes": [
+        "Attach the LoRa antenna before powering or flashing the board. The firmware starts to transmit join requests right after the first boot, and transmitting without an antenna can destroy the 1 W amplifier.",
+        "The board has native USB (no USB-UART chip). If the browser cannot connect, hold BOOT, press RESET, release BOOT and try again; press RESET once more after flashing."
+      ]
+    },
+    {
+      "env": "heltec-wireless-paper",
+      "title": "Heltec Wireless Paper",
+      "summary": "ESP32-S3, SX1262, 2.13\" e-paper, 8 MB flash",
+      "notes": [
+        "The image is built for the V1.1 display panel. Boards with another panel revision (sticker on the back) need a build from source with EPAPER_PANEL set."
+      ]
+    },
+    {
+      "env": "ttgo-lora32-v2",
+      "title": "TTGO LoRa32 v2.0",
+      "summary": "ESP32, SX1276, OLED, 4 MB flash",
+      "notes": [
+        "DIO1 of the radio must be wired to GPIO33 (see the README). The image is built with support for an external DS1307 clock module.",
+        "The access point of this board is called conode_dev instead of LUDWIG."
+      ]
+    },
+    {
+      "env": "lopy",
+      "title": "Pycom LoPy",
+      "summary": "ESP32, SX1272, 4 MB flash",
+      "notes": [
+        "For the first LoPy (SX1272). The LoPy4 (SX1276) needs a build from source with -D RADIO_SX1276.",
+        "The access point of this board is called LOPY_0002 instead of LUDWIG."
+      ]
+    }
+  ]
+}
