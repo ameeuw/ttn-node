@@ -22,7 +22,8 @@
 //   GET  /api/config                      settings without secrets (no password, no hash)
 //   POST /api/config        {wifi|lora|mqtt|auth: {...}}  partial update (new password: new session cookie)
 //   POST /api/time          {time}        set the clock (UTC seconds)
-//   POST /api/reboot
+//   GET  /api/reboot                      {viaAp, next[]}: what a reboot does and where the board is found afterwards
+//   POST /api/reboot                      reboot in 1 s; {ok, viaAp, next[]} (reboot-plan.h)
 // time = UTC seconds or null (clock not set), uptimeMs = millis(). Errors: {ok:false, error}.
 void initWeb();
 // Call from loop(): DNS for the captive portal, deferred reboot.

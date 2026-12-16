@@ -3,6 +3,7 @@
 #include "config.h"
 #include "status.h"
 #include "json-checked.h"
+#include "reboot-plan.h"
 #include <AsyncJson.h>
 #include <esp_random.h>
 #include <mbedtls/base64.h>
@@ -197,6 +198,41 @@ static void postJson(const char *uri, ArJsonRequestHandlerFunction fn, size_t do
     server.addHandler(handler);
 }
 
+// Did this request come in through the board's own access point (setup, captive portal)?
+static bool viaAccessPoint(AsyncWebServerRequest *request)
+{
+    return request->client()->localIP() == WiFi.softAPIP();
+}
+
+// {viaAp, next: [...]}: what happens after a reboot and where the board is found then
+// (reboot-plan.h). The settings are the saved ones: those are in effect after the reboot.
+static void sendRebootPlan(AsyncWebServerRequest *request, bool ok)
+{
+    RebootPlanInput in;
+    in.viaAp = viaAccessPoint(request);
+    in.apSsidNow = WiFi.softAPSSID().c_str();
+    in.apIp = WiFi.softAPIP().toString().c_str();
+    xSemaphoreTake(configLock, portMAX_DELAY);
+    in.apSsid = nodeConfig.apSsid.c_str();
+    in.staSsid = nodeConfig.staSsid.c_str();
+    in.hostname = nodeConfig.hostname.c_str();
+    xSemaphoreGive(configLock);
+#ifdef USE_DISPLAY
+    in.display = true; // initWiFi() prints the station IP address there
+#endif
+    DynamicJsonDocument doc(2048);
+    if (doc.capacity() == 0)
+        return sendNoMemory(request);
+    if (ok)
+        doc["ok"] = true;
+    doc["viaAp"] = in.viaAp;
+    const std::vector<std::string> lines = rebootPlan(in); // the document points into these
+    JsonArray next = doc.createNestedArray("next");
+    for (const std::string &line : lines)
+        next.add(line.c_str());
+    sendJson(request, doc);
+}
+
 void initWeb()
 {
     dnsServer.start(53, "*", WiFi.softAPIP()); // captive portal for access-point clients
@@ -348,10 +384,16 @@ void initWeb()
                  Serial.printf("Clock set to %lu (UTC) via web\n", (unsigned long)t);
                  sendOk(request);
              });
+    // GET: what a reboot will do (shown before the user confirms). POST: reboot, same answer.
+    server.on(exact("/api/reboot"), HTTP_GET, [](AsyncWebServerRequest *request)
+              { sendRebootPlan(request, false); })
+        .addMiddleware(&apiAuth);
     post("/api/reboot", [](AsyncWebServerRequest *request)
          {
-             rebootAtMs = millis() + 1000; // let the response go out first
-             sendOk(request);
+             Serial.printf("web: reboot requested from %s (%s)\n", request->client()->remoteIP().toString().c_str(),
+                           viaAccessPoint(request) ? "access point" : "station network");
+             rebootAtMs = (millis() + 1000) | 1; // let the response go out first; never 0 (= none)
+             sendRebootPlan(request, true);
          });
 
     // --- web UI (serveStatic picks <file>.gz automatically) ---
@@ -364,7 +406,7 @@ void initWeb()
                           // Captive portal: send every other URL (OS connectivity checks etc.) to the UI.
                           // Clients on the access point get an absolute URL (their DNS points anywhere),
                           // clients on the station network a relative one.
-                          if (request->client()->localIP() == WiFi.softAPIP())
+                          if (viaAccessPoint(request))
                               request->redirect("http://" + WiFi.softAPIP().toString() + "/");
                           else
                               request->redirect("/");
