@@ -195,7 +195,8 @@ the 1:10m source layers are downloaded once into `web/.cache/`, the generated fi
 
 All endpoints are under `/api`. Every document carries `time` (UTC seconds, `null` while the
 clock is not set) and `uptimeMs` (ms since boot); unknown values are `null`. Errors:
-`{"ok": false, "error": "..."}`. Once an admin password is set, every endpoint except the first
+`{"ok": false, "error": "..."}`; 503 with such a body means the board had too little free
+memory for the answer (try again). Once an admin password is set, every endpoint except the first
 three needs a login (see [Security](#security)); scripts use HTTP Basic: `curl -u admin:<password> http://<ip>/api/status`.
 
 | Method | Path | |
@@ -212,7 +213,7 @@ three needs a login (see [Security](#security)); scripts use HTTP Basic: `curl -
 | GET | `/api/payloads/suggestions` | [sensor detection](#sensor-detection): `{timeoutS, overflow, suggestions: [{source, uptimeMs, fields[]}]}` |
 | POST | `/api/payloads/defaults` | back to the built-in definitions |
 | POST | `/api/payloads/test` | `{payload, input?, send?}` – encode a (possibly unsaved) definition → `{input, values, bytes[], size}`; without `input` the source's current data is used |
-| GET / POST | `/api/config` | settings (secrets only as "set" flags; never the password or its hash) / partial update `{wifi, lora, mqtt, auth, gps}` |
+| GET / POST | `/api/config` | settings (secrets only as "set" flags; never the password or its hash) / partial update `{wifi, lora, mqtt, auth, gps}`; 400 = invalid field, 507 = writing to the settings storage failed |
 | POST | `/api/time` | `{time}` – set the clock (UTC seconds) |
 | POST | `/api/reboot` | |
 
@@ -464,6 +465,23 @@ Fields are packed little endian without padding. Integer types `u8 i8 u16 i16 u3
 value" (missing, `null` or not a number) and decodes to `null`. `f32`/`f64` use NaN for that.
 Limits: 16 definitions, 32 fields, 222 bytes (EU868: ≤ 51 bytes fit every data rate, ≤ 115
 bytes need DR3+; a single-channel network allows 115).
+
+All definitions together are stored as one compact JSON text of at most 6144 bytes
+(`limits.maxStoredBytes`; the 7 defaults take 4644). A save stores everything or nothing: if it
+fails, the definitions in use and the stored ones stay as they were, the web UI shows the
+reason and the serial log says `Payloads: NOT saved, ...`.
+
+| `POST /api/payloads` | |
+|---|---|
+| 400 | a definition is invalid (the message names the payload and field) |
+| 413 | more than 6144 bytes to store: remove payloads or fields, or shorten names and paths |
+| 503 | not enough free memory at that moment (boards without PSRAM; a large list, or several browser tabs open): try again |
+| 507 | the settings storage (NVS) is full or not writable |
+
+The NVS partition (20 KB) cannot hold two large lists at once (from about 6 KB each on a
+TTGO LoRa32). NVS normally keeps the old list until the new one is written; when both do not
+fit, the old one is removed first (serial log: `replacing in place`), and only if the new one
+fits then. A board that loses power in those milliseconds starts with the default definitions.
 
 Built-in defaults (`include/default-payloads.h`): GPS position (fPort 15, 18 bytes), power and
 battery (17, off), system and link (18, off), and the Tasmota nodes TRACER (12), METER (13, off),

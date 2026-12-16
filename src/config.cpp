@@ -285,8 +285,10 @@ void loadConfig()
         }
         if (plain.length() && hashPassword(plain, nodeConfig.authHash))
         {
-            p.putString("auth_hash", nodeConfig.authHash);
-            Serial.printf("auth: %s hashed and stored\n", from);
+            if (p.putString("auth_hash", nodeConfig.authHash) == nodeConfig.authHash.length())
+                Serial.printf("auth: %s hashed and stored\n", from);
+            else // still protected: it is hashed again at the next boot
+                Serial.printf("auth: %s hashed, but storing the hash failed (NVS full?)\n", from);
         }
     }
     if (p.isKey("auth_pw"))
@@ -393,8 +395,11 @@ bool checkCredentials(const char *user, const char *password)
     return true;
 }
 
-bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequired)
+bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequired, bool *storageError)
 {
+    bool unusedFlag = false;
+    bool &storageFailed = storageError ? *storageError : unusedFlag;
+    storageFailed = false;
     NodeConfig next = nodeConfig;
     bool wifiChanged = false, loraChanged = false, networkChanged = false;
 
@@ -598,33 +603,56 @@ bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequire
     Preferences p;
     if (!p.begin(NS, false))
         return error = "NVS not available", false;
-    p.putString("ap_ssid", next.apSsid);
-    p.putString("ap_pw", next.apPassword);
-    p.putString("sta_ssid", next.staSsid);
-    p.putString("sta_pw", next.staPassword);
-    p.putString("host", next.hostname);
-    p.putULong64("join_eui", next.joinEui);
-    p.putULong64("dev_eui", next.devEui);
-    p.putBytes("app_key", next.appKey, 16);
-    p.putBool("nwk_set", next.hasNwkKey);
+    // Every write is checked: with the settings storage full a put fails, and a setting that
+    // was not stored must not be reported as saved (it would be gone after the next reboot).
+    const char *failed = nullptr;
+    auto wrote = [&failed](const char *key, bool ok)
+    {
+        if (!ok && !failed)
+            failed = key;
+    };
+    auto putText = [&p, &wrote](const char *key, const String &v)
+    {
+        size_t n = p.putString(key, v); // 0 = failed, or an empty string was stored
+        wrote(key, n == v.length() && (n > 0 || p.getString(key, "?").length() == 0));
+    };
+    putText("ap_ssid", next.apSsid);
+    putText("ap_pw", next.apPassword);
+    putText("sta_ssid", next.staSsid);
+    putText("sta_pw", next.staPassword);
+    putText("host", next.hostname);
+    wrote("join_eui", p.putULong64("join_eui", next.joinEui));
+    wrote("dev_eui", p.putULong64("dev_eui", next.devEui));
+    wrote("app_key", p.putBytes("app_key", next.appKey, 16) == 16);
+    wrote("nwk_set", p.putBool("nwk_set", next.hasNwkKey));
     if (next.hasNwkKey)
-        p.putBytes("nwk_key", next.nwkKey, 16);
-    else
-        p.remove("nwk_key");
-    p.putULong("interval", next.uplinkIntervalS);
-    p.putBool("adr", next.adr);
-    p.putBool("single_ch", next.singleChannel);
-    p.putUShort("lc_every", next.linkCheckEvery);
-    p.putUChar("lc_maxfail", next.linkCheckMaxFail);
-    p.putUChar("ap_chan", next.apChannel);
-    p.putString("mqtt_pfx", next.mqttPrefix);
-    p.putULong("status_int", next.statusIntervalS);
-    p.putBool("mqtt_auth", next.mqttAuth);
-    p.putString("auth_user", next.authUser);
-    p.putString("auth_hash", next.authHash);
-    p.putULong("gps_mindist", next.gpsMinDistanceM);
-    p.putULong("gps_maxsil", next.gpsMaxSilenceS);
+        wrote("nwk_key", p.putBytes("nwk_key", next.nwkKey, 16) == 16);
+    else if (p.isKey("nwk_key"))
+        wrote("nwk_key", p.remove("nwk_key"));
+    wrote("interval", p.putULong("interval", next.uplinkIntervalS));
+    wrote("adr", p.putBool("adr", next.adr));
+    wrote("single_ch", p.putBool("single_ch", next.singleChannel));
+    wrote("lc_every", p.putUShort("lc_every", next.linkCheckEvery));
+    wrote("lc_maxfail", p.putUChar("lc_maxfail", next.linkCheckMaxFail));
+    wrote("ap_chan", p.putUChar("ap_chan", next.apChannel));
+    putText("mqtt_pfx", next.mqttPrefix);
+    wrote("status_int", p.putULong("status_int", next.statusIntervalS));
+    wrote("mqtt_auth", p.putBool("mqtt_auth", next.mqttAuth));
+    putText("auth_user", next.authUser);
+    putText("auth_hash", next.authHash);
+    wrote("gps_mindist", p.putULong("gps_mindist", next.gpsMinDistanceM));
+    wrote("gps_maxsil", p.putULong("gps_maxsil", next.gpsMaxSilenceS));
     p.end();
+    if (failed)
+    {
+        // The settings in use stay as they were. Keys written before the failing one are
+        // already in flash: the reply says so instead of claiming all or nothing.
+        Serial.printf("Config: NOT saved completely, writing '%s' to NVS failed (storage full?)\n", failed);
+        error = String("settings storage (NVS) write failed at '") + failed +
+                "': settings not saved completely, the running settings are unchanged";
+        storageFailed = true;
+        return false;
+    }
 
     if (loraChanged)
         clearLoraPersistence(); // different device: old session/nonces are meaningless

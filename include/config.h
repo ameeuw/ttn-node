@@ -53,6 +53,8 @@ void configToJson(JsonObject out);
 // Returns false (and sets `error`) if a field is invalid; nothing is saved then.
 // `rebootRequired` is set if WiFi or LoRaWAN credentials changed. Other settings
 // (interval, ADR, MQTT, authentication, GPS) apply immediately.
-bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequired);
+// `storageError` (optional) is set if the fields were valid but writing them to NVS failed:
+// the running settings are unchanged then, flash may hold some of the new values.
+bool updateConfigFromJson(JsonObjectConst in, String &error, bool &rebootRequired, bool *storageError = nullptr);
 
 #endif

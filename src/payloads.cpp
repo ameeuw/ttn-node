@@ -4,9 +4,12 @@
 #include "config.h"
 #include "status.h"
 #include "sensor-detect.h"
+#include "json-checked.h"
 #include <Preferences.h>
 #include <nvs.h>
+#include <esp_heap_caps.h>
 #include <memory>
+#include <new>
 
 // ---------------------------------------------------------------------------
 // Model
@@ -426,17 +429,35 @@ static bool buildStatusDoc(DynamicJsonDocument &out)
 // ---------------------------------------------------------------------------
 // Load, save, apply
 // ---------------------------------------------------------------------------
-static void apply(std::vector<Def> &defs, bool defaults)
+// Replacing the definitions in use happens in two steps, so that a save can do everything
+// that needs memory before it writes to flash:
+//   stage():  the new list, built from `defs` (moved out of it, nothing is copied). Its one
+//             allocation is checked first: without C++ exceptions a failed allocation inside
+//             std::vector ends in abort(), i.e. a reboot.
+//   commit(): takes over history and counters of definitions that keep their id and swaps the
+//             lists. Allocates nothing, cannot fail.
+static bool stage(std::vector<Def> &defs, std::vector<Payload> &next)
 {
-    xSemaphoreTake(lock, portMAX_DELAY);
-    std::vector<Payload> next;
+    size_t bytes = defs.size() * sizeof(Payload);
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < bytes + 1024)
+        return false;
+    next.reserve(defs.size());
     for (Def &d : defs)
     {
-        Payload p;
-        p.def = d;
-        for (const Payload &old : payloads)
+        next.emplace_back();
+        next.back().def = std::move(d);
+    }
+    return true;
+}
+
+static void commit(std::vector<Payload> &next, bool defaults)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    for (Payload &p : next)
+    {
+        for (Payload &old : payloads)
         {
-            if (old.def.id != d.id)
+            if (old.def.id != p.def.id)
                 continue;
             // keep history and counter; a pending message of the old definition is dropped
             p.rt.counter = old.rt.counter;
@@ -444,8 +465,8 @@ static void apply(std::vector<Def> &defs, bool defaults)
             p.rt.up.pending = false;
             p.rt.lastUplinkTime = old.rt.lastUplinkTime;
             p.rt.lastInputMs = old.rt.lastInputMs;
-            p.rt.lastTopic = old.rt.lastTopic;
-            p.rt.lastInput = old.rt.lastInput;
+            p.rt.lastTopic = std::move(old.rt.lastTopic); // the old list is dropped below
+            p.rt.lastInput = std::move(old.rt.lastInput);
             p.rt.posTaken = old.rt.posTaken; // an uplink of the old definition may still be on its way
             p.rt.takenLat = old.rt.takenLat;
             p.rt.takenLng = old.rt.takenLng;
@@ -453,12 +474,56 @@ static void apply(std::vector<Def> &defs, bool defaults)
             p.rt.sentLat = old.rt.sentLat;
             p.rt.sentLng = old.rt.sentLng;
         }
-        next.push_back(p);
     }
     payloads.swap(next);
     usingDefaults = defaults;
     generation++;
     xSemaphoreGive(lock);
+}
+
+// Boot: stage and commit at once. `defs` is emptied.
+static bool apply(std::vector<Def> &defs, bool defaults)
+{
+    std::vector<Payload> next;
+    if (!stage(defs, next))
+        return false;
+    commit(next, defaults);
+    return true;
+}
+
+// Characters in all texts of a list: as sent (the fields parseDef() takes over) and as held in
+// `defs`. An Arduino String that cannot get memory ends up empty without an error, so equal
+// sums are the check that parseAll() lost nothing.
+static size_t textLength(JsonVariantConst v)
+{
+    return strlen(v | "");
+}
+
+static size_t textLength(JsonArrayConst list)
+{
+    size_t n = 0;
+    for (JsonObjectConst o : list)
+    {
+        n += textLength(o["id"]) + textLength(o["name"]);
+        JsonObjectConst source = o["source"];
+        if (strcmp(source["type"] | "", SOURCE_NAMES[SRC_MQTT]) == 0)
+            n += textLength(source["topic"]) + textLength(source["root"]);
+        for (JsonObjectConst f : o["fields"].as<JsonArrayConst>())
+            n += textLength(f["name"]) + textLength(f["path"]);
+    }
+    return n;
+}
+
+static size_t textLength(const std::vector<Def> &defs)
+{
+    size_t n = 0;
+    for (const Def &d : defs)
+    {
+        n += d.id.length() + d.name.length() + d.topic.length() + d.root.length();
+        for (const Field &f : d.fields)
+            n += f.name.length() + f.path.length();
+    }
+    return n;
 }
 
 static bool parseJsonList(const char *json, std::vector<Def> &defs, String &error)
@@ -476,7 +541,8 @@ static void loadDefaults()
     String error;
     if (!parseJsonList(DEFAULT_PAYLOADS_JSON, defs, error))
         Serial.printf("Payloads: compiled-in defaults invalid: %s\n", error.c_str());
-    apply(defs, true);
+    if (!apply(defs, true))
+        Serial.println(F("Payloads: not enough free memory for the default definitions"));
 }
 
 void payloadsInit()
@@ -492,7 +558,14 @@ void payloadsInit()
             p.getBytes("payloads", buf.get(), n);
             buf[n] = 0;
             stored = buf.get();
+            if (stored.length() != n) // the String could not take all of it
+            {
+                Serial.printf("Payloads: stored definitions not loaded (%u bytes, not enough free memory)\n", (unsigned)n);
+                stored = "";
+            }
         }
+        else if (n)
+            Serial.printf("Payloads: stored definitions ignored (%u bytes, max %u)\n", (unsigned)n, (unsigned)PAYLOADS_MAX_JSON);
         p.end();
     }
     if (stored.length())
@@ -501,9 +574,13 @@ void payloadsInit()
         String error;
         if (parseJsonList(stored.c_str(), defs, error))
         {
-            apply(defs, false);
-            Serial.printf("Payloads: %u definitions loaded\n", (unsigned)defs.size());
-            return;
+            size_t count = defs.size();
+            if (apply(defs, false))
+            {
+                Serial.printf("Payloads: %u definitions loaded\n", (unsigned)count);
+                return;
+            }
+            error = "not enough free memory";
         }
         Serial.printf("Payloads: stored definitions invalid (%s), using defaults\n", error.c_str());
     }
@@ -511,40 +588,179 @@ void payloadsInit()
     Serial.printf("Payloads: %u default definitions\n", (unsigned)payloads.size());
 }
 
-bool payloadsSave(JsonArrayConst in, String &error)
+// Capacity of the JsonDocument that holds one definition as built by defToJson(): strings are
+// copied (id, name, topic, root, field name and path), type names are not.
+static size_t defDocCapacity(const Def &d)
 {
+    size_t strings = d.id.length() + d.name.length() + d.topic.length() + d.root.length() + 4;
+    for (const Field &f : d.fields)
+        strings += f.name.length() + f.path.length() + 2;
+    return JSON_OBJECT_SIZE(6) + JSON_OBJECT_SIZE(4) + JSON_ARRAY_SIZE(d.fields.size()) +
+           d.fields.size() * JSON_OBJECT_SIZE(5) + strings + 64;
+}
+
+// The definitions as one compact JSON array, written into `list` one definition at a time: a
+// document holding all of them (24 KB) does not fit next to the request's own 24 KB document
+// on boards without PSRAM.
+static PayloadsSaveResult writeDefs(const std::vector<Def> &defs, JsonListWriter &list, String &error)
+{
+    for (const Def &d : defs)
+    {
+        DynamicJsonDocument doc(defDocCapacity(d));
+        if (doc.capacity() == 0)
+            return error = "not enough free memory to save the definitions, try again", PayloadsSaveResult::NoMemory;
+        defToJson(d, doc.to<JsonObject>());
+        if (doc.overflowed()) // defDocCapacity() is wrong: never store a definition with parts missing
+            return error = "payload '" + d.id + "': internal error (definition does not fit its buffer)", PayloadsSaveResult::StorageFailed;
+        list.add(doc);
+    }
+    list.finish();
+    return PayloadsSaveResult::Ok;
+}
+
+// NVS entries (32 bytes each) that can still be written. One page (126 entries) is the reserve
+// for garbage collection and never available; erased entries are (the garbage collection gets
+// them back), although nvs_get_stats() does not count them as free.
+static size_t nvsFreeEntries()
+{
+    nvs_stats_t st = {};
+    if (nvs_get_stats(NULL, &st) != ESP_OK || st.total_entries < 126 + st.used_entries)
+        return 0;
+    return st.total_entries - 126 - st.used_entries;
+}
+
+// Entries a blob of `length` bytes takes: its data, one header per chunk (a chunk ends with its
+// page, the partition has 4 usable pages) and the index entry. 0 bytes = no blob.
+static size_t nvsBlobEntries(size_t length)
+{
+    return length ? (length + 31) / 32 + 4 + 1 : 0;
+}
+
+static PayloadsSaveResult saveFailed(PayloadsSaveResult result, const String &error)
+{
+    Serial.printf("Payloads: NOT saved, stored definitions unchanged: %s (free heap %u bytes, largest block %u)\n", error.c_str(),
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    return result;
+}
+
+// `defs` as compact JSON in a buffer of exactly its size; `length` = 0 and no buffer on failure.
+static PayloadsSaveResult serialiseDefs(const std::vector<Def> &defs, std::unique_ptr<char[]> &json, size_t &length, String &error)
+{
+    json.reset();
+    length = 0;
+    // 1. size of the text, 2. a buffer of exactly that size, 3. the text
+    JsonListWriter measure(nullptr, 0);
+    PayloadsSaveResult result = writeDefs(defs, measure, error);
+    if (result != PayloadsSaveResult::Ok)
+        return result;
+    const size_t need = measure.needed();
+    if (need > PAYLOADS_MAX_JSON)
+    {
+        error = "definitions too large: " + String(need) + " bytes to store, max " + String(PAYLOADS_MAX_JSON) +
+                " (remove payloads or fields, or shorten names and paths)";
+        return PayloadsSaveResult::TooLarge;
+    }
+    json.reset(new (std::nothrow) char[need + 1]);
+    if (!json)
+        return error = "not enough free memory to save the definitions, try again", PayloadsSaveResult::NoMemory;
+    JsonListWriter list(json.get(), need + 1);
+    result = writeDefs(defs, list, error);
+    if (result == PayloadsSaveResult::Ok && (!list.complete() || list.length() != need || strlen(json.get()) != need))
+    {
+        error = "internal error: definitions not serialised completely (" + String(list.length()) + " of " + String(need) + " bytes)";
+        result = PayloadsSaveResult::StorageFailed;
+    }
+    if (result != PayloadsSaveResult::Ok)
+        json.reset();
+    else
+        length = need;
+    return result;
+}
+
+static bool putDefs(Preferences &p, const char *json, size_t length)
+{
+    return p.putBytes("payloads", json, length) == length && p.getBytesLength("payloads") == length;
+}
+
+// Writes the definitions (takes over `json`); false = the definitions stored before are still
+// there, unchanged.
+//
+// NVS writes a new blob completely before it drops the old one, so a failed write changes
+// nothing, but both have to fit at that moment, and the NVS partition (20 KB, about 12 KB of it
+// left for the definitions) cannot hold two large lists. Then the old one has to go first. That
+// is only done when the new one will fit afterwards; should the write fail all the same, the
+// old list is written back from the definitions in use (they are what was stored). Only a
+// power loss in those milliseconds loses the stored definitions (defaults at the next boot).
+static bool storeDefs(Preferences &p, std::unique_ptr<char[]> &json, size_t length)
+{
+    if (putDefs(p, json.get(), length))
+        return true;
+    size_t oldLength = p.isKey("payloads") ? p.getBytesLength("payloads") : 0;
+    if (oldLength == 0 || nvsFreeEntries() + nvsBlobEntries(oldLength) < nvsBlobEntries(length))
+        return false; // no room even without the old list: leave it where it is
+    Serial.printf("Payloads: no room for old and new definitions together (%u + %u bytes), replacing in place\n",
+                  (unsigned)oldLength, (unsigned)length);
+    p.remove("payloads");
+    if (putDefs(p, json.get(), length))
+        return true;
+
+    // Not expected. Put back what was stored: the definitions in use, unless those are the defaults.
+    Serial.println(F("Payloads: ERROR: writing the new definitions failed after the old ones were removed"));
+    json.reset(); // its memory is needed for the old list
+    std::vector<Def> running;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    bool hadStored = !usingDefaults;
+    for (const Payload &pl : payloads)
+        running.push_back(pl.def);
+    xSemaphoreGive(lock);
+    String ignored;
+    size_t runningLength = 0;
+    if (hadStored && serialiseDefs(running, json, runningLength, ignored) == PayloadsSaveResult::Ok && putDefs(p, json.get(), runningLength))
+        Serial.println(F("Payloads: the definitions stored before were written back"));
+    else
+        Serial.println(F("Payloads: ERROR: the definitions stored before are lost; the ones in use stay active until the next "
+                         "reboot (then: defaults). Save them again."));
+    return false;
+}
+
+PayloadsSaveResult payloadsSave(JsonArrayConst in, String &error)
+{
+    static const char NO_MEMORY[] = "not enough free memory to save the definitions, try again";
     std::vector<Def> defs;
     if (!parseAll(in, defs, error))
-        return false;
+        return PayloadsSaveResult::Invalid;
+    if (textLength(defs) != textLength(in)) // a String stayed empty: do not store half a list
+        return error = NO_MEMORY, saveFailed(PayloadsSaveResult::NoMemory, error);
 
-    String json;
-    {
-        DynamicJsonDocument doc(24576);
-        JsonArray arr = doc.to<JsonArray>();
-        for (const Def &d : defs)
-            defToJson(d, arr.createNestedObject());
-        if (doc.overflowed())
-            return fail(error, "definitions too large");
-        serializeJson(doc, json);
-    }
-    if (json.length() > PAYLOADS_MAX_JSON)
-        return fail(error, "definitions too large: " + String(json.length()) + " bytes stored, max " + String(PAYLOADS_MAX_JSON));
+    std::unique_ptr<char[]> json;
+    size_t length = 0;
+    PayloadsSaveResult result = serialiseDefs(defs, json, length, error);
+    if (result != PayloadsSaveResult::Ok)
+        return saveFailed(result, error);
+
+    // Everything that needs memory is done before the write to flash: a save that is stored
+    // but cannot be applied would only show up after the next reboot.
+    const size_t count = defs.size();
+    std::vector<Payload> next;
+    if (!stage(defs, next))
+        return error = NO_MEMORY, saveFailed(PayloadsSaveResult::NoMemory, error);
 
     Preferences p;
     if (!p.begin("config", false))
-        return fail(error, "settings storage (NVS) not available");
-    size_t written = p.putBytes("payloads", json.c_str(), json.length());
-    p.end();
-    if (written != json.length())
     {
-        nvs_stats_t st = {};
-        nvs_get_stats(NULL, &st);
-        return fail(error, "settings storage (NVS) full: " + String(json.length()) + " bytes needed, " +
-                               String(st.free_entries * 32) + " bytes free");
+        error = "settings storage (NVS) not available";
+        return saveFailed(PayloadsSaveResult::StorageFailed, error);
     }
-    apply(defs, false);
-    Serial.printf("Payloads: %u definitions saved (%u bytes)\n", (unsigned)defs.size(), json.length());
-    return true;
+    bool written = storeDefs(p, json, length);
+    p.end();
+    if (!written)
+    {
+        error = "settings storage (NVS) full or not writable: " + String(length) + " bytes needed, " + String(nvsFreeEntries() * 32) + " bytes free";
+        return saveFailed(PayloadsSaveResult::StorageFailed, error);
+    }
+    commit(next, false);
+    Serial.printf("Payloads: %u definitions saved (%u bytes)\n", (unsigned)count, (unsigned)length);
+    return PayloadsSaveResult::Ok;
 }
 
 void payloadsResetDefaults()
