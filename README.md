@@ -499,3 +499,9 @@ UI, including GPS map), minimum distance before a GPS uplink (with heartbeat).
 - [RadioLib](https://github.com/jgromes/RadioLib), [PicoMQTT](https://github.com/mlesniew/PicoMQTT),
   [ESPAsyncWebServer](https://github.com/ESP32Async/ESPAsyncWebServer),
   [mqtt.js](https://github.com/mqttjs/MQTT.js), [Natural Earth](https://www.naturalearthdata.com/)
+
+## License
+
+MIT, see [LICENSE](LICENSE). The board support files are based on
+[LMIC-node](https://github.com/lnlp/LMIC-node) (MIT). The web UI is built on the TailAdmin
+template (MIT, see [web/LICENSE](web/LICENSE)).
