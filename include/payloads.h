@@ -16,7 +16,9 @@
 // Sources:
 //   mqtt      {topic (+/# wildcards), root, minInterval}: a message on a matching topic
 //             is encoded at once; the newest one is sent, at most every minInterval s.
-//   gps       {interval}: every interval s while there is a fix outside the geofences.
+//   gps       {interval}: every interval s while there is a fix outside the geofences;
+//             with a minimum distance (Settings > GPS) only after moving that far from
+//             the last sent position, or as a heartbeat (gps-move.h).
 //   interval  {interval}: every interval s.
 // gps/interval paths refer to the status document {gps, power, system, lora} (GET /api/status).
 // Pseudo paths: $time (UTC, 0 = clock not set), $counter (per payload), $uptime (s).
@@ -30,6 +32,7 @@
 #define PAYLOAD_MAX_BYTES 222   // EU868 DR4-5; DR3: 115, DR0-2: 51
 #define PAYLOADS_MAX_JSON 6144  // stored definitions (compact JSON)
 #define PAYLOAD_MAX_INPUT 2048  // largest MQTT message considered (and kept for the UI)
+#define SUGGESTIONS_TIMEOUT_S 900 // sensor detection stops this long after the last request
 
 // Load the stored definitions (or the defaults). Call after loadConfig().
 void payloadsInit();
@@ -45,11 +48,26 @@ bool payloadsTest(JsonObjectConst def, JsonVariantConst input, bool send, JsonOb
 // parent["payloads"] = [{id, fPort, enabled, pending, counter, lastInput, lastUplink, note}]
 void payloadsStatusJson(JsonObject parent);
 
+// Sensor detection: fields seen in MQTT messages that no definition uses yet, per topic,
+// ready to be used as a definition: {timeoutS, overflow, suggestions: [{source: {type, topic,
+// root}, uptimeMs, fields: [{name, path, type, scale, value, kind}]}]}.
+// Detection (sensor-detect.h, ~3 KB) only runs while this is being asked for: the first call
+// starts it (and returns nothing yet), SUGGESTIONS_TIMEOUT_S after the last call it stops.
+void payloadsSuggestionsJson(JsonObject out);
+
 // Every MQTT message (any topic) from the broker.
 void payloadsOnMqtt(const char *topic, const char *payload, size_t length);
 // Status task, once per second: encodes due gps/interval payloads.
 void payloadsTick();
-// LoRaWAN task: the next pending payload as a linkMessage (caller frees), or NULL.
+// LoRaWAN task: the next pending payload as a linkMessage (caller frees), or NULL. Only called
+// when the uplink can be sent now (not while the duty cycle forbids one), so a message that
+// has to wait stays pending and is replaced by a newer one.
 linkMessage *payloadsTakeUplink();
+// LoRaWAN task: the uplink taken for the payload on `fPort` went on air, at the first attempt
+// or as a retry. Sets `lastUplink` of the payload and starts `minInterval` of an MQTT source.
+void payloadsUplinkSent(uint8_t fPort);
+// LoRaWAN task: an enabled payload on `fPort` has a newer message waiting (it replaces a
+// failed uplink of that payload that waits for a retry).
+bool payloadsPendingOnPort(uint8_t fPort);
 
 #endif

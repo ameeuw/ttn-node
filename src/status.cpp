@@ -97,6 +97,21 @@ void loraStatusJson(JsonObject out)
     queue["uplink"] = uxQueueMessagesWaiting(uplinkQueue);
     queue["downlink"] = uxQueueMessagesWaiting(downlinkQueue);
 
+    JsonObject duty = out.createNestedObject("dutyCycle");
+    duty["msPerHour"] = st.dutyCycle; // airtime budget; 0 = no limit in this region
+    duty["lastAirtimeMs"] = st.lastAirtimeMs;
+    duty["waitMs"] = remainingMs(st.dutyWaitMs, st.dutyWaitAtMs, millis()); // until the next uplink is allowed
+
+    JsonObject retry = out.createNestedObject("retry");
+    retry["maxRetries"] = LORAWAN_UPLINK_RETRIES; // 0 = off
+    retry["maxAgeS"] = LORAWAN_UPLINK_RETRY_MAX_AGE_SECONDS;
+    retry["pending"] = st.retryPending;
+    retry["queued"] = st.retry.queued;
+    retry["retried"] = st.retry.retried;
+    retry["succeeded"] = st.retry.succeeded;
+    retry["superseded"] = st.retry.superseded;
+    retry["dropped"] = st.retry.dropped;
+
     getLoraEventsJson(out.createNestedArray("events"));
 }
 
@@ -283,6 +298,22 @@ void gpsStatusJson(JsonObject parent)
     }
     else
         o["position"] = nullptr;
+    // last position sent in a gps payload; distanceM = from there to the last known position
+    GpsSentPosition s = gpsSentPosition();
+    if (s.valid)
+    {
+        JsonObject last = o.createNestedObject("lastSent");
+        last["lat"] = serialized(String(s.lat, 6));
+        last["lng"] = serialized(String(s.lng, 6));
+        last["uptimeMs"] = s.ms;
+        addTime(last, "time", s.time);
+        if (g.lastFixMs)
+            last["distanceM"] = serialized(String(gpsDistanceM(s.lat, s.lng, g.lat, g.lng), 0));
+        else
+            last["distanceM"] = nullptr;
+    }
+    else
+        o["lastSent"] = nullptr;
     o["satellites"] = g.satellites;
     nullableNumber(o, "hdop", g.hdop, 2);
     o["clockSynced"] = g.clockSynced;

@@ -7,12 +7,29 @@ static TinyGPSPlus gps;
 static HardwareSerial serialGPS(1);
 static TaskHandle_t GpsTask = NULL;
 static GpsStatus snapshot = {};
+static GpsSentPosition sent = {};
 static portMUX_TYPE gpsMux = portMUX_INITIALIZER_UNLOCKED;
 
 GpsStatus getGpsStatus()
 {
     taskENTER_CRITICAL(&gpsMux);
     GpsStatus copy = snapshot;
+    taskEXIT_CRITICAL(&gpsMux);
+    return copy;
+}
+
+void gpsSetSentPosition(double lat, double lng)
+{
+    GpsSentPosition s = {true, lat, lng, millis(), deviceTimeOrZero()};
+    taskENTER_CRITICAL(&gpsMux);
+    sent = s;
+    taskEXIT_CRITICAL(&gpsMux);
+}
+
+GpsSentPosition gpsSentPosition()
+{
+    taskENTER_CRITICAL(&gpsMux);
+    GpsSentPosition copy = sent;
     taskEXIT_CRITICAL(&gpsMux);
     return copy;
 }

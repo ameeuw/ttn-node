@@ -144,6 +144,8 @@ static void initWiFi()
   // then fails). In AP+STA mode the AP follows the station's channel.
   WiFi.softAP(nodeConfig.apSsid.c_str(), apPassword, nodeConfig.apChannel, false, 10);
   Serial.printf("WiFi AP '%s' at %s\n", nodeConfig.apSsid.c_str(), WiFi.softAPIP().toString().c_str());
+  if (!authEnabled())
+    Serial.println(F("WARNING: no admin password set: web UI and API are open (Settings > Authentication)"));
 
   if (sta)
   {

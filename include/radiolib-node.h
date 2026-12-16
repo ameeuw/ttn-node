@@ -17,6 +17,7 @@
 #define RADIOLIB_NODE_H_
 
 #include "include.h"
+#include "uplink-retry.h"
 
 // RadioLib 8.0.0 workarounds (remove when fixed upstream):
 // - activateOTAA() saves the session before marking it active (fixed after 8.0.0 in
@@ -27,6 +28,12 @@ class Node : public LoRaWANNode
 public:
     using LoRaWANNode::LoRaWANNode;
     void saveSessionAfterJoin() { saveSessionBuffer(); }
+    // Airtime budget in ms per hour as enforced by setDutyCycle(): the region's limit or less
+    // (DutyCycleReq from the network); 0 = no limit.
+    uint32_t dutyCycleMsPerHour() { return dutyCycle; }
+    // millis() at the end of the last transmission; it changes with every uplink that the
+    // radio started, whatever sendReceive() returns afterwards.
+    RadioLibTime_t uplinkEndMs() { return tUplinkEnd; }
 };
 
 // - The LoRaWAN stack waits for RxDone/RxTimeout on the module's IRQ pin only (DIO0), but
@@ -101,9 +108,40 @@ extern Display_t &display;
 #define LORAWAN_ADR true
 #endif
 
+// Single-channel networks (setting lora.singleChannel, e.g. the Tasmota LoRaWAN bridge, which
+// listens on 868.1 MHz at SF9 only): joins and uplinks use the region's first default
+// channel at LORAWAN_SINGLE_CHANNEL_DR only. Needs a region with dynamic channels (EU868 ...).
+#ifndef LORAWAN_SINGLE_CHANNEL
+#define LORAWAN_SINGLE_CHANNEL false // default of the setting
+#endif
+#ifndef LORAWAN_SINGLE_CHANNEL_DR
+#define LORAWAN_SINGLE_CHANNEL_DR 3 // EU868 DR3 = SF9 (Tasmota bridge default)
+#endif
+// Largest uplink payload for the configured network (single-channel: limited by its DR).
+size_t loraMaxPayloadBytes();
+
 // Minimum pause after a failed join; the 1% duty cycle (100 x airtime) is applied on top.
 #ifndef LORAWAN_JOIN_RETRY_MIN_SECONDS
 #define LORAWAN_JOIN_RETRY_MIN_SECONDS 30
+#endif
+
+// Retries of uplinks that failed for a temporary reason (radio busy, TX timeout; see
+// uplink-retry.h). Every attempt still waits the uplink interval. 0 retries = off: a failed
+// send is not repeated (waiting for the duty cycle is not a failure and drops nothing).
+#ifndef LORAWAN_UPLINK_RETRIES
+#define LORAWAN_UPLINK_RETRIES 3
+#endif
+#ifndef LORAWAN_UPLINK_RETRY_BACKOFF_SECONDS // first retry; doubled for each further one
+#define LORAWAN_UPLINK_RETRY_BACKOFF_SECONDS 30
+#endif
+#ifndef LORAWAN_UPLINK_RETRY_MAX_BACKOFF_SECONDS
+#define LORAWAN_UPLINK_RETRY_MAX_BACKOFF_SECONDS 600
+#endif
+#ifndef LORAWAN_UPLINK_RETRY_MAX_AGE_SECONDS // give up this long after the first failure
+#define LORAWAN_UPLINK_RETRY_MAX_AGE_SECONDS 900
+#endif
+#ifndef LORAWAN_UPLINK_RETRY_SLOTS // failed uplinks kept at once (one per fPort), ~230 bytes each
+#define LORAWAN_UPLINK_RETRY_SLOTS 4
 #endif
 
 #if !defined(ABP_ACTIVATION) && !defined(OTAA_ACTIVATION)
@@ -170,6 +208,14 @@ struct LoraStats
     uint8_t linkGateways;      // number of gateways that received the check
     uint8_t linkFailures;      // unanswered checks in a row
     uint16_t uplinksSinceCheck;
+    // Duty cycle (RadioLib): after an uplink the node stays silent until its airtime fits the budget
+    uint32_t dutyCycle;        // airtime budget, ms per hour; 0 = no limit in this region
+    uint32_t lastAirtimeMs;    // of the last uplink or join request
+    uint32_t dutyWaitMs;       // wait until the next uplink is allowed, measured at dutyWaitAtMs
+    uint32_t dutyWaitAtMs;     // millis()
+    // Uplink retries (uplink-retry.h)
+    uint8_t retryPending;      // failed uplinks waiting for a retry
+    UplinkRetryStats retry;
 };
 
 extern volatile bool joined;
@@ -185,7 +231,7 @@ void processDownlink(uint32_t timestamp, uint8_t fPort, uint8_t *data, uint8_t d
 // Requests from other tasks (web UI). They are executed by the LoRaWAN task.
 void loraRequestRejoin(void);                                           // forget session, join again
 bool loraQueueUplink(uint8_t fPort, const uint8_t *data, size_t length); // front of uplinkQueue
-void clearLoraPersistence(void);                                        // erase saved nonces + session
+void clearLoraPersistence(bool keepNonces = false); // erase the saved session (+ DevNonce counter)
 void getLoraEventsJson(JsonArray out);                                  // newest first: {uptimeMs, time, event, state}
 
 #endif // RADIOLIB_NODE_H_
