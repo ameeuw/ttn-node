@@ -13,7 +13,9 @@
       "notes": [
         "Attach the LoRa antenna before powering or flashing the board. The firmware starts to transmit join requests right after the first boot, and transmitting without an antenna can destroy the 1 W amplifier.",
         "The board has native USB (no USB-UART chip). If the browser cannot connect, hold BOOT, press RESET, release BOOT and try again; press RESET once more after flashing."
-      ]
+      ],
+      "image": "boards/tbeam-1w.webp",
+      "imageAlt": "LilyGO T-Beam 1W with OLED display and antenna"
     },
     {
       "env": "heltec-wireless-paper",
@@ -21,7 +23,9 @@
       "summary": "2.13\" e-paper",
       "notes": [
         "The image is built for the V1.1 display panel. Boards with another panel revision (sticker on the back) need a build from source with EPAPER_PANEL set."
-      ]
+      ],
+      "image": "boards/heltec-wireless-paper.webp",
+      "imageAlt": "Heltec Wireless Paper in an acrylic case with its antenna"
     },
     {
       "env": "ttgo-lora32-v2",
@@ -29,7 +33,9 @@
       "notes": [
         "DIO1 of the radio must be wired to GPIO33 (see the README). The image is built with support for an external DS1307 clock module.",
         "The access point of this board is called conode_dev instead of LUDWIG."
-      ]
+      ],
+      "image": "boards/ttgo-lora32-v2.webp",
+      "imageAlt": "LilyGO TTGO LoRa32 with OLED display and antenna"
     },
     {
       "env": "lopy",
@@ -37,7 +43,9 @@
       "notes": [
         "For the first LoPy (SX1272). The LoPy4 (SX1276) needs a build from source with -D RADIO_SX1276.",
         "The access point of this board is called LOPY_0002 instead of LUDWIG."
-      ]
+      ],
+      "image": "boards/lopy.webp",
+      "imageAlt": "Pycom LoPy, top view"
     }
   ]
 }
