@@ -1,0 +1,210 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9;
+  --card: #ffffff;
+  --text: #1c2430;
+  --muted: #5b6676;
+  --line: #d5dae2;
+  --accent: #0b6bcb;
+  --accent-text: #ffffff;
+  --warn-bg: #fff4d6;
+  --warn-line: #e0b03c;
+  --esp-tools-button-color: var(--accent);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12161c;
+    --card: #1b212a;
+    --text: #e6eaf0;
+    --muted: #9aa6b6;
+    --line: #313a47;
+    --accent: #4da3f5;
+    --accent-text: #0b1420;
+    --warn-bg: #3a2f10;
+    --warn-line: #8a6d1c;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+main {
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: 2rem 1rem 3rem;
+}
+h1 {
+  margin: 0 0 0.5rem;
+  font-size: 1.7rem;
+}
+h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.1rem;
+}
+a {
+  color: var(--accent);
+}
+section {
+  margin-top: 1.25rem;
+  padding: 1.1rem 1.25rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+form > section:first-child {
+  margin-top: 1.5rem;
+}
+section > :last-child {
+  margin-bottom: 0;
+}
+.step {
+  display: inline-block;
+  width: 1.6em;
+  height: 1.6em;
+  margin-right: 0.3em;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 0.85em;
+  line-height: 1.6em;
+  text-align: center;
+}
+.boards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.6rem;
+}
+.boards label {
+  display: block;
+  padding: 0.65rem 0.8rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+/* Board picture: any aspect ratio fits into a 8:5 box without being cropped. */
+.boards img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 8 / 5;
+  margin-bottom: 0.55rem;
+  border-radius: 6px;
+  background: var(--bg);
+  object-fit: contain;
+}
+.boards img.placeholder {
+  opacity: 0.55;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  margin: 0;
+  padding: 0.05rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+.chips li.none {
+  border-style: dashed;
+  color: var(--muted);
+}
+.boards label:has(input:checked) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.boards label:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.boards input {
+  position: absolute;
+  opacity: 0;
+}
+.boards strong {
+  display: block;
+}
+.boards span,
+.hint {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.hint {
+  margin: 0.6rem 0 0;
+}
+.notes,
+.status.warn {
+  margin: 0.9rem 0 0;
+  padding: 0.6rem 0.9rem 0.6rem 2rem;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+  border-radius: 8px;
+  font-size: 0.925rem;
+}
+.status.warn {
+  padding-left: 0.9rem;
+}
+.status {
+  margin: 1.25rem 0 0;
+  color: var(--muted);
+}
+section .status {
+  margin-top: 0;
+}
+select {
+  width: 100%;
+  max-width: 26rem;
+  padding: 0.5rem 0.6rem;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+}
+button.primary {
+  padding: 0.65rem 1.4rem;
+  background: var(--accent);
+  color: var(--accent-text);
+  border: 0;
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+button.primary:hover {
+  filter: brightness(1.08);
+}
+pre {
+  margin: 0.6rem 0;
+  padding: 0.7rem 0.9rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+code {
+  font: 0.875rem ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+li + li {
+  margin-top: 0.35rem;
+}
+footer {
+  margin-top: 1.5rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+[hidden] {
+  display: none !important;
+}

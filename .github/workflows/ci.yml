@@ -1,0 +1,58 @@
+# Pull requests and develop: host tests, release images of all boards (as artifacts), and the
+# web flasher site generated from those images.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Host tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install PlatformIO
+        run: pip install "platformio==6.2.0"
+      - name: Run tests
+        run: pio test -e native
+      - name: Test the feature deduction of the release scripts
+        run: python -m unittest discover -s release -v
+
+  firmware:
+    name: Firmware
+    uses: ./.github/workflows/build.yml
+
+  flasher:
+    name: Web flasher site
+    needs: firmware
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: firmware-*
+          path: site-input/v0.0.0-ci
+          merge-multiple: true
+      - name: Generate the site from the images of this run
+        run: |
+          cat > site-input/releases.json <<'JSON'
+          [{"tag_name": "v0.0.0-ci", "name": "CI build", "draft": false, "prerelease": false,
+            "published_at": "2000-01-01T00:00:00Z"}]
+          JSON
+          python release/pages_build.py --input site-input --output _site --require-features
+          test -s _site/firmware/v0.0.0-ci/tbeam/manifest.json

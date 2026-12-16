@@ -18,7 +18,7 @@ Tasmota nodes ──MQTT──▶ ttn-node ──LoRaWAN──▶ TTN
 | `tbeam` | TTGO T-Beam (v1.x) | SX1276 | AXP192/AXP2101 PMU, GPS (NEO-6M), SSD1306 |
 | `tbeam-1w` | LilyGO T-Beam 1W (ESP32-S3) | SX1262 + 1 W PA + LNA | GPS (L76K), SH1106, 16 MB flash, 8 MB PSRAM |
 | `heltec-wireless-paper` | Heltec Wireless Paper (ESP32-S3) | SX1262 | 2.13" e-paper (panel per board revision: `EPAPER_PANEL`), 8 MB flash |
-| `ttgo-lora32-v2` | TTGO LoRa32 v2.0 | SX1276 | SSD1306, DS1307 RTC (DIO1 must be wired to GPIO33) |
+| `ttgo-lora32-v2` | TTGO LoRa32 T3 V1.6.1 (v2.1), also v2.0 | SX1276 | SSD1306, DS1307 RTC (v2.0 only: DIO1 must be hand-wired to GPIO33) |
 | `lopy` | Pycom LoPy (LoPy4: add `-D RADIO_SX1276`) | SX1272 | – |
 | `lolin_d32` | WEMOS LOLIN D32 | – | web/MQTT development only, LoRaWAN disabled |
 
@@ -32,6 +32,9 @@ one library set. Everything board-specific lives in `src/boards/<env>/`, see
 > correspondingly smaller than with the board's full 1 W.
 
 ## Getting started
+
+Two ways to get the firmware onto a board: the prebuilt images of a
+[release](#releases-and-web-flasher) (web flasher, no toolchain needed), or a build from source:
 
 1. **Keys and defaults:** copy `keyfiles/lorawan-keys_example.h` to `keyfiles/lorawan-keys.h`
    (gitignored) and fill in the OTAA values exactly as the TTN console shows them (msb).
@@ -79,6 +82,89 @@ The region is not a board property: `LORAWAN_REGION` (RadioLib band, default `EU
 `LORAWAN_SUBBAND`. Only EU868 is tested; another region also needs matching
 `LORAWAN_JOIN_DRS` and `RADIO_INIT_FREQUENCY_KHZ`, and the web UI's data-rate labels and
 payload size limits assume EU868.
+
+## Releases and web flasher
+
+**Web flasher:** https://ameeuw.github.io/ttn-node/ installs a release from the browser over USB
+(Chrome or Edge on a desktop computer, Web Serial). Pick the board and the release, connect, done.
+It uses [ESP Web Tools](https://esphome.github.io/esp-web-tools/) and serves the images of the
+newest 10 releases.
+
+**Images.** Every [release](https://github.com/ameeuw/ttn-node/releases) carries, per board
+(`<env>` as in the table above; released: `tbeam`, `tbeam-1w`, `heltec-wireless-paper`,
+`ttgo-lora32-v2`, `lopy`):
+
+| File | Content | Flash at |
+|---|---|---|
+| `ttn-node-<env>.factory.bin` | bootloader, partition table, otadata, app and web UI in one image | `0x0` |
+| `ttn-node-<env>.bin` | app only | app offset (`0x10000`) |
+| `ttn-node-<env>.littlefs.bin` | web UI file system | offset of the `spiffs` partition |
+| `ttn-node-<env>.json` | offsets, sizes and SHA-256 of all parts | – |
+| `sha256sums.txt` | checksums of all files | – |
+
+By hand: `esptool --chip auto write-flash 0x0 ttn-node-<env>.factory.bin`.
+
+**No keys in the images.** Release builds always use `keyfiles/lorawan-keys_example.h`
+(all-zero LoRaWAN keys, no WiFi or admin password). After flashing, connect to the access point
+(`LUDWIG`, open), open http://192.168.4.1 and enter the keys of the TTN device under Settings;
+then set an access point and an admin password. Until keys are entered the node sends join
+requests with a DevEUI of all zeros, so the antenna must be attached (T-Beam 1W!).
+
+**Erase or keep the settings.** All settings (LoRaWAN keys and session, WiFi, passwords, payload
+definitions) live in the NVS partition; the LittleFS partition holds only the web UI.
+- The web flasher writes the parts separately and leaves NVS alone: without "erase device" an
+  update keeps all settings and replaces bootloader, partition table, app and web UI. With
+  "erase device" everything is lost; reset the used DevNonces of the device in the TTN console
+  afterwards.
+- The factory image written by hand at `0x0` covers the NVS partition with `0xFF`, so it always
+  resets the settings. To update by hand and keep them, write `ttn-node-<env>.bin` and
+  `ttn-node-<env>.littlefs.bin` at their offsets (listed in `ttn-node-<env>.json`).
+
+**Cutting a release**
+
+1. Merge what should be released into `develop`; CI must be green.
+2. Create a GitHub release with a new tag `vMAJOR.MINOR.PATCH` (e.g. `v1.0.0`; mark betas as
+   pre-release) on `develop` and publish it: `gh release create v1.0.0 --target develop --generate-notes`.
+3. The *Release* workflow builds all boards with the tag as firmware version (shown in the web UI
+   under System and in `/api/status/system` as `firmware.version`) and attaches the images.
+4. The *Web flasher* workflow then rebuilds the Pages site with the new release.
+
+A manual run of the *Release* workflow is a dry run: the images are only stored as workflow
+artifacts. The same images are built for every pull request (*CI*). Locally:
+
+```
+TTN_NODE_RELEASE=1 TTN_NODE_VERSION=v1.0.0 pio run -e tbeam
+TTN_NODE_RELEASE=1 TTN_NODE_VERSION=v1.0.0 pio run -e tbeam -t buildfs
+TTN_NODE_RELEASE=1 TTN_NODE_VERSION=v1.0.0 pio run -e tbeam -t release     # -> dist/
+```
+
+**Board features and pictures on the flasher page.** The feature chips of a board (radio chip,
+GPS, PMU, battery, display, PSRAM ...) are deduced at build time, not typed by hand: the
+`release` target preprocesses `release/features-probe.h` and the board's `board.cpp` with all
+flags of the environment (the `-D` flags of `platformio.ini` and of the PlatformIO board
+definition, and the macros of `board-config.h`) and writes the list into
+`ttn-node-<env>.json`, so every release shows the features its images were built with.
+`release/features-probe.h` lists only what the firmware really uses (a `BOARD_SD_CS` or
+`BOARD_FAN` pin alone is not a feature); a new capability macro gets a line there and a label in
+`release/features.py`. An empty list or a board without a radio chip fails the build.
+`summary` and `notes` in `release/boards.json` hold only what cannot be deduced.
+
+A picture of a board is optional: put it into `release/site/boards/` as `<env>.webp` (or
+`.jpg`, `.png`, `.svg`) and reference it in `release/boards.json`:
+`"image": "boards/tbeam.webp", "imageAlt": "TTGO T-Beam, top view"`. Recommended: 640 × 400
+pixels (8:5, shown at up to 320 × 200), board centred on a plain or transparent background,
+WebP or JPEG below 60 KB. Other aspect ratios are fitted, not cropped. Without a picture the
+card shows a placeholder. Use only your own photos or images whose licence allows it.
+
+**One-time repository setup** (owner): Settings → Pages → Build and deployment → Source:
+**GitHub Actions**. Without it the *Web flasher* workflow fails at the deploy step.
+
+Files: `release/boards.json` (released boards, texts of the flasher), `release/pio_release.py`
+(`release` target), `release/features-probe.h` and `release/features.py` (feature deduction;
+tests: `python3 -m unittest discover -s release`), `release/pages_build.py` and `release/site/`
+(flasher page),
+`.github/workflows/` (`ci.yml`, `build.yml`, `release.yml`, `pages.yml`). To release another
+board, add it to `release/boards.json`.
 
 ## Web UI
 

@@ -1,0 +1,85 @@
+# Builds the release images of every board in release/boards.json and uploads them as
+# artifacts `firmware-<env>`. Called by ci.yml (pull requests, develop) and release.yml.
+name: Build firmware
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Firmware version (release tag). Empty = git describe.
+        type: string
+        default: ""
+      retention-days:
+        description: Days to keep the artifacts
+        type: number
+        default: 7
+
+permissions:
+  contents: read
+
+env:
+  PLATFORMIO_VERSION: "6.2.0"
+
+jobs:
+  boards:
+    name: Board list
+    runs-on: ubuntu-latest
+    outputs:
+      envs: ${{ steps.list.outputs.envs }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: list
+        run: echo "envs=$(jq -c '[.boards[].env]' release/boards.json)" >> "$GITHUB_OUTPUT"
+
+  firmware:
+    name: ${{ matrix.env }}
+    needs: boards
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: ${{ fromJSON(needs.boards.outputs.envs) }}
+    env:
+      PIO_ENV: ${{ matrix.env }}
+      # No keys or passwords in the images: always keyfiles/lorawan-keys_example.h (extra_script.py)
+      TTN_NODE_RELEASE: "1"
+      TTN_NODE_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Cache PlatformIO platform and toolchains
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.platformio/platforms
+            ~/.platformio/packages
+            ~/.platformio/.cache
+          key: platformio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+      - name: Install PlatformIO
+        run: pip install "platformio==$PLATFORMIO_VERSION"
+      - name: Install web UI dependencies
+        run: npm ci --no-audit --no-fund
+        working-directory: web
+      - name: Build firmware
+        run: pio run -e "$PIO_ENV"
+      - name: Build web UI file system image
+        run: pio run -e "$PIO_ENV" -t buildfs
+      - name: Build release images
+        run: pio run -e "$PIO_ENV" -t release
+      - name: Show images
+        run: |
+          ls -l dist
+          cat "dist/ttn-node-$PIO_ENV.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware-${{ matrix.env }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}

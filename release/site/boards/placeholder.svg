@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" role="img" aria-label="No picture of this board yet">
+  <g fill="none" stroke="#8793a3" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+    <rect x="70" y="50" width="180" height="100" rx="8"/>
+    <rect x="130" y="78" width="60" height="44" rx="3"/>
+    <path d="M142 78v-10M154 78v-10M166 78v-10M178 78v-10M142 122v10M154 122v10M166 122v10M178 122v10"/>
+    <rect x="52" y="86" width="18" height="28" rx="2"/>
+    <path d="M250 70h18v-34M262 36h12"/>
+    <circle cx="92" cy="72" r="5"/>
+    <circle cx="228" cy="128" r="5"/>
+  </g>
+</svg>
