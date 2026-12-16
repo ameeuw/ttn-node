@@ -209,8 +209,10 @@ static bool parseDef(JsonObjectConst o, Def &d, String &error, String where)
         d.size += TYPES[t].size;
         d.fields.push_back(field);
     }
-    if (d.size > PAYLOAD_MAX_BYTES)
-        return fail(error, where + ": " + String(d.size) + " bytes, max " + String(PAYLOAD_MAX_BYTES));
+    size_t maxBytes = loraMaxPayloadBytes();
+    if (d.size > maxBytes)
+        return fail(error, where + ": " + String(d.size) + " bytes, max " + String(maxBytes) +
+                               (nodeConfig.singleChannel ? " on a single-channel network" : ""));
     return true;
 }
 
@@ -554,7 +556,8 @@ void payloadsConfigJson(JsonObject out)
     JsonObject limits = out.createNestedObject("limits");
     limits["maxPayloads"] = PAYLOADS_MAX;
     limits["maxFields"] = PAYLOAD_MAX_FIELDS;
-    limits["maxBytes"] = PAYLOAD_MAX_BYTES;
+    limits["maxBytes"] = loraMaxPayloadBytes(); // single-channel network: its DR's limit
+    limits["singleChannel"] = nodeConfig.singleChannel;
     limits["maxStoredBytes"] = PAYLOADS_MAX_JSON;
     limits["maxMqttMessage"] = PAYLOAD_MAX_INPUT;
     JsonObject sources = out.createNestedObject("sources");

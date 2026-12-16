@@ -7,7 +7,7 @@ gps = {"present": True, "fix": True, "position": {"lat": 52.52, "lng": 13.405, "
 lora = {"running": True, "joined": True, "devAddr": "260B830E", "dataRate": 5, "fCnt": {"up": 3, "down": 1}, "joinAttempts": 1, "lastState": 0, "lastUplink": {"uptimeMs": 90000, "time": now - 10}, "lastDownlink": None, "linkCheck": {"every": 10, "failures": 0, "uplinksSinceCheck": 3, "last": {"margin": 12, "gateways": 2, "uptimeMs": 95000, "time": now - 5}}, "queue": {"uplink": 0, "downlink": 0}, "events": []}
 power = {"source": "usb", "pmu": {"model": "AXP2101", "temperatureC": 31.5}, "usb": {"present": True, "voltageMv": 4894}, "systemVoltageMv": 4885, "battery": {"present": True, "voltageMv": 3948, "percent": 72, "charging": True, "discharging": False, "chargeState": "constant-current"}, "rails": [{"name": "DCDC1", "enabled": True, "voltageMv": 3300, "use": "ESP32, OLED"}, {"name": "DCDC2", "enabled": False, "voltageMv": 900, "use": None}, {"name": "ALDO2", "enabled": True, "voltageMv": 3300, "use": "LoRa"}, {"name": "ALDO3", "enabled": True, "voltageMv": 3000, "use": "GPS"}, {"name": "VBACKUP", "enabled": True, "voltageMv": 3300, "use": "GPS backup"}], "updatedMs": 99000}
 API = {"/api/status/power": {"time": now, "uptimeMs": 100000, "power": power}, "/api/status/gps": {"time": now, "uptimeMs": 100000, "gps": gps}, "/api/status/lora": {"time": now, "uptimeMs": 100000, "lora": lora},
-       "/api/config": {"wifi": {"apSsid": "LUDWIG", "apPasswordSet": False, "apChannel": 6, "staSsid": "", "staPasswordSet": False, "hostname": "mock"}, "lora": {"joinEui": "0"*16, "devEui": "0"*16, "appKeySet": True, "nwkKeySet": False, "version": "1.0.x", "uplinkInterval": 60, "adr": True, "linkCheckEvery": 10, "linkCheckMaxFailures": 3}, "mqtt": {"prefix": "ludwig", "statusInterval": 30}, "auth": {"enabled": False, "user": "admin"}},
+       "/api/config": {"wifi": {"apSsid": "LUDWIG", "apPasswordSet": False, "apChannel": 6, "staSsid": "", "staPasswordSet": False, "hostname": "mock"}, "lora": {"joinEui": "0"*16, "devEui": "0"*16, "appKeySet": True, "nwkKeySet": False, "version": "1.0.x", "uplinkInterval": 60, "adr": True, "singleChannel": False, "linkCheckEvery": 10, "linkCheckMaxFailures": 3}, "mqtt": {"prefix": "ludwig", "statusInterval": 30}, "auth": {"enabled": False, "user": "admin"}},
        "/api/lora/uplinks": {"time": now, "uptimeMs": 100000, "items": []}, "/api/lora/downlinks": {"time": now, "uptimeMs": 100000, "items": []}}
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULTS = json.loads(re.search(r'R"json\(([\s\S]*?)\)json"', open(os.path.join(HERE, "../../include/default-payloads.h")).read()).group(1))
@@ -44,7 +44,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path.split("?")[0]
         if p == "/api/payloads":
-            return self.json({"payloads": state["payloads"], "defaults": state["defaults"], "limits": {"maxPayloads": 16, "maxFields": 32, "maxBytes": 222, "maxStoredBytes": 6144, "maxMqttMessage": 2048}, "sources": {"mqtt": True, "gps": True, "interval": True}})
+            return self.json({"payloads": state["payloads"], "defaults": state["defaults"], "limits": {"maxPayloads": 16, "maxFields": 32, "maxBytes": 222, "maxStoredBytes": 6144, "maxMqttMessage": 2048, "singleChannel": False}, "sources": {"mqtt": True, "gps": True, "interval": True}})
         if p == "/api/status/payloads":
             return self.json({"time": now, "uptimeMs": 100000, "payloads": payload_status()})
         if p in API:
