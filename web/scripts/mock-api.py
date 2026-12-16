@@ -9,6 +9,7 @@ power = {"source": "usb", "pmu": {"model": "AXP2101", "temperatureC": 31.5}, "us
 API = {"/api/status/power": {"time": now, "uptimeMs": 100000, "power": power}, "/api/status/gps": {"time": now, "uptimeMs": 100000, "gps": gps}, "/api/status/lora": {"time": now, "uptimeMs": 100000, "lora": lora},
        "/api/config": {"wifi": {"apSsid": "LUDWIG", "apPasswordSet": False, "apChannel": 6, "staSsid": "", "staPasswordSet": False, "hostname": "mock"}, "lora": {"joinEui": "0"*16, "devEui": "0"*16, "appKeySet": True, "nwkKeySet": False, "version": "1.0.x", "uplinkInterval": 60, "adr": True, "singleChannel": False, "linkCheckEvery": 10, "linkCheckMaxFailures": 3}, "mqtt": {"prefix": "ludwig", "statusInterval": 30, "auth": False}, "auth": {"enabled": False, "user": "admin"}, "gps": {"minDistance": 0, "maxSilence": 3600}},
        "/api/session": {"authEnabled": False, "authenticated": False, "access": True},
+       "/api/status/system": {"time": now, "uptimeMs": 100000, "system": {"firmware": {"version": "mock", "env": "tbeam"}, "wifi": {"mac": "AA:BB:CC:00:00:01", "hostname": "mock"}}},
        "/api/lora/uplinks": {"time": now, "uptimeMs": 100000, "items": []}, "/api/lora/downlinks": {"time": now, "uptimeMs": 100000, "items": []}}
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULTS = json.loads(re.search(r'R"json\(([\s\S]*?)\)json"', open(os.path.join(HERE, "../../include/default-payloads.h")).read()).group(1))
@@ -43,6 +44,9 @@ class H(http.server.BaseHTTPRequestHandler):
             r = json.loads(subprocess.run(["node", os.path.join(HERE, "mock-encode.js")], input=json.dumps({"payload": d, "input": inp, "ctx": {"time": now, "counter": 3, "uptime": 100}}), capture_output=True, text=True).stdout)
             if "error" in r: return self.json({"ok": False, "error": r["error"]}, 400)
             return self.json({"ok": True, "input": inp, "values": r["values"], "bytes": r["bytes"], "size": len(r["bytes"]), "queued": bool(body.get("send"))})
+        if p == "/api/config":  # no validation here: the device checks, the mock just stores
+            for group, values in (body or {}).items():
+                API[p].setdefault(group, {}).update(values)
         self.json({"ok": True})
     def log_message(self, *a): pass
     def do_GET(self):

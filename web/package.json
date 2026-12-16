@@ -5,6 +5,7 @@
   "scripts": {
     "start": "webpack serve --mode development",
     "build": "webpack --mode production",
+    "test": "node --test test/",
     "sort": "npx prettier --write src"
   },
   "license": "MIT",

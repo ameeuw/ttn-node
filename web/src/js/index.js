@@ -3,10 +3,12 @@ import Alpine from "alpinejs";
 import { decode as decodePayload } from "../../../payload-formatters/src/codec";
 import { mqttExplorer } from "./mqtt-explorer";
 import { payloadEditor } from "./payloads";
+import { settingsBackup } from "./settings-backup";
 import { api, post } from "./api";
 
 window.mqttExplorer = mqttExplorer;
 window.payloadEditor = payloadEditor;
+window.settingsBackup = settingsBackup;
 
 // GPS map zoom
 const DETAIL_ZOOM = 3; // 1:10m outlines, lakes, rivers, towns from this zoom (~1500 km across)
