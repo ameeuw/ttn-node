@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ttn-node web flasher</title>
+    <meta name="description" content="Install the ttn-node LoRaWAN firmware on an ESP32 board from the browser." />
+    <link rel="stylesheet" href="flasher.css" />
+    <script type="module" src="esp-web-tools/install-button.js"></script>
+    <script type="module" src="flasher.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>ttn-node web flasher</h1>
+        <p>
+          Install the <a href="https://github.com/ameeuw/ttn-node">ttn-node</a> firmware on a board over USB, straight
+          from this page. Needs Chrome or Edge on a desktop computer (Web Serial) and a USB data cable.
+        </p>
+      </header>
+
+      <p id="status" class="status" role="status">Loading the list of releases…</p>
+
+      <form id="picker" hidden>
+        <section>
+          <h2><span class="step">1</span> Board</h2>
+          <div id="boards" class="boards" role="radiogroup" aria-label="Board"></div>
+          <ul id="board-notes" class="notes" hidden></ul>
+        </section>
+
+        <section>
+          <h2><span class="step">2</span> Release</h2>
+          <select id="release" aria-label="Release"></select>
+          <p id="release-info" class="hint"></p>
+        </section>
+
+        <section>
+          <h2><span class="step">3</span> Install</h2>
+          <p id="unavailable" class="status" hidden>This release has no image for the selected board.</p>
+          <esp-web-install-button id="install">
+            <button slot="activate" type="button" class="primary">Connect and install</button>
+            <p slot="unsupported" class="status warn">
+              This browser has no Web Serial. Open the page in Chrome or Edge on a desktop computer, or flash the
+              image by hand (see below).
+            </p>
+            <p slot="not-allowed" class="status warn">Web Serial only works on HTTPS pages.</p>
+          </esp-web-install-button>
+          <p class="hint">
+            Pick the serial port of the board in the browser dialog. If no port shows up, use a USB data cable and
+            install the driver of the board's USB chip (CP210x or CH34x/CH9102).
+          </p>
+        </section>
+      </form>
+
+      <section>
+        <h2>Erase or keep the settings</h2>
+        <p>The installer asks whether to erase the device first.</p>
+        <ul>
+          <li>
+            <strong>Erase</strong> (first installation, or a board that ran other firmware): the whole flash is
+            cleared. LoRaWAN keys and session, WiFi settings, passwords, payload definitions and all other settings
+            are lost.
+          </li>
+          <li>
+            <strong>Don't erase</strong> (update): bootloader, partition table, firmware and the web UI file system
+            are replaced. The settings partition (NVS) is not touched, so keys, session, WiFi, passwords and payload
+            definitions stay. The file system holds only the web UI, no user data.
+          </li>
+        </ul>
+        <p>
+          After erasing a device that was registered before, reset its used DevNonces in the TTN console, or the
+          network rejects the next join.
+        </p>
+      </section>
+
+      <section>
+        <h2>After flashing</h2>
+        <ol>
+          <li>
+            The images contain no LoRaWAN keys and no passwords. The board opens the WiFi access point
+            <code>LUDWIG</code> (no password).
+          </li>
+          <li>Connect to it and open <a href="http://192.168.4.1">http://192.168.4.1</a>.</li>
+          <li>
+            In Settings, enter the JoinEUI, DevEUI and AppKey of the device from the TTN console, then set an access
+            point password and an admin password.
+          </li>
+        </ol>
+      </section>
+
+      <section>
+        <h2>Flash by hand</h2>
+        <p>
+          Every release has one <em>factory</em> image per board for offset <code>0x0</code>. It also overwrites the
+          settings partition, so use it for a first installation:
+        </p>
+        <pre><code id="esptool">esptool --chip auto write-flash 0x0 ttn-node-&lt;board&gt;.factory.bin</code></pre>
+        <p id="downloads" class="hint">
+          Images and checksums are on the
+          <a href="https://github.com/ameeuw/ttn-node/releases">releases page</a>.
+        </p>
+      </section>
+
+      <footer>
+        <p>
+          <a href="https://github.com/ameeuw/ttn-node">Source and documentation</a> ·
+          flashing by <a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a>
+          <span id="generated"></span>
+        </p>
+      </footer>
+    </main>
+  </body>
+</html>
