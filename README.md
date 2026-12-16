@@ -232,11 +232,33 @@ reused (erase the flash if that matters).
 - Rx windows get 60 ms extra padding (`LORAWAN_SCAN_GUARD_A`): downlinks via the TTN gateway
   used for testing arrive ~28 ms after the nominal time, and RadioLib 8 keeps SF7–SF9 windows
   open for only ~6 symbols.
+- The region's duty cycle is enforced, see [Duty cycle](#duty-cycle).
 - Failed uplinks are retried when the error is temporary, see [Uplink retries](#uplink-retries).
 - Workarounds for RadioLib 8.0.0 (`include/radiolib-node.h`): SX127x boards also wake on DIO1
   (RxTimeout), otherwise an empty Rx1 window at SF10–12 overlaps Rx2; the session is saved again
   after a join (fixed upstream after 8.0.0, #1960), otherwise a reboot before the first uplink
   forces a new join.
+
+### Duty cycle
+
+RadioLib's duty-cycle enforcement is on (`setDutyCycle`), with the limit of the region: 1 % in
+EU868 (RadioLib rounds it to the LoRaWAN step 1/128 = 0.78 %; the network can lower it with
+DutyCycleReq), none in regions without one such as US915. After an uplink or join request with
+airtime T the node stays silent for 127 × T: about 8 s after a short SF7 uplink, 86 s after
+115 bytes at SF9, 2.5 to 6 min at SF12. Up to SF9 that is mostly less than the uplink interval,
+so nothing changes; above, the interval alone no longer decides when an uplink goes out.
+
+- An uplink that comes too early waits: while the duty cycle forbids an uplink the node takes
+  nothing to send. Manual uplinks stay queued, a payload keeps its newest message and retries
+  stay in their slots; after the wait they go out in the usual order, one per uplink interval.
+- Waiting is not a failed attempt: it uses up no retry and nothing is dropped, also with
+  retries off (`LORAWAN_UPLINK_RETRIES` 0 only means that a send that failed is not repeated).
+- A join waits for the duty cycle as well.
+- RadioLib counts all channels together (stricter than the EU868 sub-bands) and keeps the
+  state in RAM: after a reboot the first uplink is not held back.
+- `GET /api/status/lora` → `dutyCycle: {msPerHour, lastAirtimeMs, waitMs}`: the airtime budget
+  (0 = no limit), the airtime of the last uplink or join request and the time until the next
+  uplink is allowed. The web UI shows it under LoRaWAN ("Duty cycle").
 
 ### Uplink retries
 
@@ -245,7 +267,7 @@ An uplink that fails for a temporary reason is kept and sent again later
 
 | Error (RadioLib) | |
 |---|---|
-| duty cycle (`UPLINK_UNAVAILABLE`), no free channel (`NO_CHANNEL_AVAILABLE`), TX timeout, radio busy (`SPI_CMD_TIMEOUT`/`FAILED`), rejoin requested while the uplink waited | retried |
+| TX timeout, radio busy (`SPI_CMD_TIMEOUT`/`FAILED`), rejoin requested just before the uplink, refused by RadioLib for the duty cycle (`UPLINK_UNAVAILABLE`, `NO_CHANNEL_AVAILABLE`; normally the node waits instead, see [Duty cycle](#duty-cycle)) | retried |
 | payload too long or invalid fPort for the data rate, not joined, dwell time | dropped |
 | any error after the transmission (Rx windows, MIC, downlink) | not retried: the uplink went out |
 
@@ -254,17 +276,20 @@ An uplink that fails for a temporary reason is kept and sent again later
   duty cycle allows; given up 15 min after the first failure (`…_MAX_AGE_SECONDS`), so a
   retry also survives a rejoin.
 - 4 slots, one per fPort (`LORAWAN_UPLINK_RETRY_SLOTS`, ~230 bytes each): newest wins, a newer
-  message of the same payload (or a manual uplink on that fPort) replaces the waiting one; with
-  all slots in use the oldest is dropped.
+  message of the same payload replaces the waiting one; with all slots in use the oldest is
+  dropped. Manual uplinks replace nothing: one stays queued while a retry waits on its fPort or
+  all slots are in use, so a burst loses none to the retry of another.
 - Retries take turns with the other uplinks (manual uplinks, then due retries, then pending
   payloads) and are paced like them: one uplink per uplink interval, so retries add no airtime
-  beyond the fair-use budget.
+  beyond the fair-use budget. An uplink deferred by a rejoin request sent nothing and does not
+  start that interval.
 - `GET /api/status/lora` → `retry: {maxRetries, maxAgeS, pending, queued, retried, succeeded,
   superseded, dropped}` (counters since boot); events `uplink_retry` (state = retry number) and
   `uplink_dropped`.
 
-Unit tests of the retry logic on the host: `pio test -e native` (`test/test_uplink_retry`; the
-`native` env only runs tests, `pio run -e native` has nothing to build).
+Unit tests on the host: `pio test -e native` (`test/test_uplink_retry`: retries and the choice
+of the next uplink; `test/test_payload_uplink`: when a payload counts as sent; the `native`
+env only runs tests, `pio run -e native` has nothing to build).
 
 ### Without TTN: Tasmota LoRaWAN bridge
 
@@ -358,7 +383,10 @@ CO2 (14) and COOLBOX (16).
 
 Pending payloads are sent one per uplink interval (Settings > LoRaWAN), the longest waiting
 first; uplinks queued by hand (web UI, API) go first. A failed uplink is retried on temporary
-errors ([Uplink retries](#uplink-retries)).
+errors ([Uplink retries](#uplink-retries)). A message that has to wait (uplink interval,
+[duty cycle](#duty-cycle)) stays pending and is replaced by a newer one. A payload counts as
+sent when its uplink went on air: only then `/api/status/payloads` shows a `lastUplink` and
+`minInterval` starts (`include/payload-uplink.h`).
 
 The codec (`payload-formatters/src/codec.js`) decodes uplinks in the web UI and generates the
 TTN uplink formatter (web UI > Payloads > TTN formatter; paste it into the TTN console after
@@ -378,11 +406,13 @@ every change) and the Berry decoder for the Tasmota LoRaWAN bridge. Tests:
 
 `uplinkQueue` (manual uplinks) / `downlinkQueue` carry `linkMessage *`; the consumer frees
 them. When `uplinkQueue` is empty the RadioLib task sends a due retry, else takes the next
-pending payload (`payloadsTakeUplink`).
+pending payload (`payloadsTakeUplink`); it takes nothing while the duty cycle forbids an uplink
+(`nextUplink` in `include/uplink-retry.h`).
 
 ## Open todos
 
 - [x] Retry failed uplinks on temporary errors (see [Uplink retries](#uplink-retries)).
+- [x] Enforce the duty cycle (see [Duty cycle](#duty-cycle)).
 - [ ] Poll registered Tasmota nodes with `STATUS 8` on a schedule instead of relying on
       rules/teleperiod on each node.
 - [ ] Suggest payload definitions from messages seen on the broker (sensor detection).

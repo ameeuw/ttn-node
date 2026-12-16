@@ -28,6 +28,12 @@ class Node : public LoRaWANNode
 public:
     using LoRaWANNode::LoRaWANNode;
     void saveSessionAfterJoin() { saveSessionBuffer(); }
+    // Airtime budget in ms per hour as enforced by setDutyCycle(): the region's limit or less
+    // (DutyCycleReq from the network); 0 = no limit.
+    uint32_t dutyCycleMsPerHour() { return dutyCycle; }
+    // millis() at the end of the last transmission; it changes with every uplink that the
+    // radio started, whatever sendReceive() returns afterwards.
+    RadioLibTime_t uplinkEndMs() { return tUplinkEnd; }
 };
 
 // - The LoRaWAN stack waits for RxDone/RxTimeout on the module's IRQ pin only (DIO0), but
@@ -119,8 +125,9 @@ size_t loraMaxPayloadBytes();
 #define LORAWAN_JOIN_RETRY_MIN_SECONDS 30
 #endif
 
-// Retries of uplinks that failed for a temporary reason (duty cycle, radio busy, TX timeout;
-// see uplink-retry.h). Every attempt still waits the uplink interval. 0 retries = off.
+// Retries of uplinks that failed for a temporary reason (radio busy, TX timeout; see
+// uplink-retry.h). Every attempt still waits the uplink interval. 0 retries = off: a failed
+// send is not repeated (waiting for the duty cycle is not a failure and drops nothing).
 #ifndef LORAWAN_UPLINK_RETRIES
 #define LORAWAN_UPLINK_RETRIES 3
 #endif
@@ -201,6 +208,11 @@ struct LoraStats
     uint8_t linkGateways;      // number of gateways that received the check
     uint8_t linkFailures;      // unanswered checks in a row
     uint16_t uplinksSinceCheck;
+    // Duty cycle (RadioLib): after an uplink the node stays silent until its airtime fits the budget
+    uint32_t dutyCycle;        // airtime budget, ms per hour; 0 = no limit in this region
+    uint32_t lastAirtimeMs;    // of the last uplink or join request
+    uint32_t dutyWaitMs;       // wait until the next uplink is allowed, measured at dutyWaitAtMs
+    uint32_t dutyWaitAtMs;     // millis()
     // Uplink retries (uplink-retry.h)
     uint8_t retryPending;      // failed uplinks waiting for a retry
     UplinkRetryStats retry;

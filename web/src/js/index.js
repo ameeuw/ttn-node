@@ -484,12 +484,18 @@ window.app = () => ({
   loraCards() {
     const l = this.lora;
     if (!l.fCnt) return [];
+    const waiting = (l.queue?.uplink ?? 0) + (l.retry?.pending ?? 0); // manual uplinks and retries
     return [
       { label: "Session", value: l.joined ? "joined" : l.running ? "not joined" : "LoRaWAN off", hint: l.joined ? `DevAddr ${l.devAddr}` : `${l.joinAttempts} join attempts` },
       { label: "Data rate", value: l.dataRate !== null ? `DR${l.dataRate}` : "-", hint: l.dataRate !== null ? DR[l.dataRate] : "" },
       { label: "Frame counters", value: `↑ ${l.fCnt.up}  ↓ ${l.fCnt.down}`, hint: l.lastUplink ? `last uplink ${this.ago(l.lastUplink.uptimeMs)}` : "no uplink yet" },
       { label: "Last downlink", value: l.lastDownlink ? `${l.lastDownlink.rssi.toFixed(0)} dBm` : "-", hint: l.lastDownlink ? `SNR ${l.lastDownlink.snr.toFixed(1)} dB, ${this.ago(l.lastDownlink.uptimeMs)}` : "none yet" },
       { label: "Queues", value: `↑ ${l.queue.uplink}  ↓ ${l.queue.downlink}`, hint: `uplink interval ${this.config.lora?.uplinkInterval ?? "-"} s` },
+      {
+        label: "Duty cycle",
+        value: !l.dutyCycle?.msPerHour ? "no limit" : l.dutyCycle.waitMs ? `wait ${duration(l.dutyCycle.waitMs)}` : "free",
+        hint: !l.dutyCycle?.msPerHour ? "" : `limit ${(l.dutyCycle.msPerHour / 36000).toFixed(2)} %, last airtime ${l.dutyCycle.lastAirtimeMs} ms${waiting ? `, ${waiting} uplink${waiting == 1 ? "" : "s"} waiting` : ""}`,
+      },
       { label: "Last status", value: `${l.lastState}`, hint: STATUS[l.lastState] || "" },
       { label: "Activation", value: this.config.lora?.version ? `OTAA ${this.config.lora.version}` : "-", hint: this.config.lora ? `${this.config.lora.singleChannel ? "single-channel, " : ""}DevEUI ${this.config.lora.devEui}` : "" },
       {

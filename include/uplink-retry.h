@@ -13,6 +13,10 @@
 // slot is dropped after `maxRetries` retries or when it is older than `maxAgeMs`. The wait
 // before a retry doubles each time (backoff, backoff x 2, ...) up to `maxBackoffMs` and is
 // never shorter than the caller's minimum (the duty-cycle wait).
+//
+// Waiting for the duty cycle is not a failed attempt: nextUplink() hands out nothing while
+// the duty cycle forbids an uplink, so every message stays where it is and no retry is used
+// up, also with retries off.
 
 #include <stdint.h>
 #include <string.h>
@@ -46,6 +50,22 @@ inline bool uplinkErrorIsTemporary(int16_t state)
     }
 }
 
+// Did the uplink go on air? `launched`: the radio started a transmission during the attempt.
+// Yes when RadioLib reports success, and when it reports an error that is not temporary after
+// the transmission (Rx windows, MIC, downlink parsing). No when the uplink was refused before
+// (duty cycle, too long, not joined) or the transmission itself failed (TX timeout: retried).
+inline bool uplinkWentOut(int16_t state, bool launched)
+{
+    return state >= RADIOLIB_ERR_NONE || (launched && !uplinkErrorIsTemporary(state));
+}
+
+// What is left at `nowMs` of a wait of `waitMs` that was measured at `atMs` (duty cycle).
+inline uint32_t remainingMs(uint32_t waitMs, uint32_t atMs, uint32_t nowMs)
+{
+    uint32_t elapsed = nowMs - atMs;
+    return elapsed < waitMs ? waitMs - elapsed : 0;
+}
+
 struct UplinkRetryConfig
 {
     uint8_t maxRetries;    // retries after the first attempt; 0 = no retries
@@ -63,11 +83,21 @@ struct UplinkRetryStats
     uint32_t dropped;    // given up: retries used up, too old, slots full, permanent error on retry
 };
 
+// Where the uplink picked by nextUplink() comes from.
+enum UplinkSource : uint8_t
+{
+    UPLINK_NONE,   // nothing to send now
+    UPLINK_MANUAL, // queued by hand (web UI/API)
+    UPLINK_RETRY,  // a failed uplink that is due again
+    UPLINK_PAYLOAD // the pending message of a payload definition
+};
+
 // One uplink being sent: a fresh message (failures 0) or a retry taken from a slot.
 struct UplinkRetryEntry
 {
     uint8_t fPort;
     uint8_t length;
+    uint8_t source;    // UPLINK_MANUAL or UPLINK_PAYLOAD: where it came from, kept for a retry
     uint8_t failures;  // failed attempts so far
     uint32_t firstMs;  // when the first attempt failed
     uint32_t dueMs;    // earliest retry
@@ -122,6 +152,7 @@ public:
         UplinkRetryEntry &s = slots[slot];
         s.fPort = e.fPort;
         s.length = e.length;
+        s.source = e.source;
         memcpy(s.data, e.data, e.length);
         s.failures = failures;
         s.firstMs = first;
@@ -140,6 +171,10 @@ public:
         used[slot] = false;
         st.superseded++;
     }
+
+    // Could a failed uplink on `fPort` be kept without replacing a waiting one? (Manual
+    // uplinks stay queued meanwhile, so none of a burst replaces the retry of another.)
+    bool room(uint8_t fPort) const { return find(fPort) < 0 && pending() < SLOTS; }
 
     // A retry taken with takeDue() is not sent: a newer message for its fPort is waiting.
     void discard(const UplinkRetryEntry &) { st.superseded++; }
@@ -229,5 +264,49 @@ private:
     bool used[SLOTS] = {};
     UplinkRetryStats st = {};
 };
+
+// The next uplink to send, copied into `out`, or UPLINK_NONE. The LoRaWAN task calls it for
+// every uplink (radiolib-node.cpp); the host tests run it against fake sources.
+//
+// `dutyWaitMs` > 0 (the duty cycle forbids an uplink): nothing is taken. Manual uplinks stay
+// queued, payload messages stay pending (a newer one replaces the waiting one) and retries stay
+// in their slots, until the caller asks again after the wait.
+// Else: manual uplinks first, then the retry that is due longest, then the payload that has
+// waited longest. A fresh payload message replaces a retry on its fPort (newest wins); a
+// manual uplink replaces nothing: it stays queued while a retry waits on its fPort or all
+// slots are in use (room()).
+//
+// `Q` (the task's queue and the payloads; fakes in the tests) provides:
+//   bool peekManual(uint8_t &fPort)          fPort of the first queued manual uplink, if any
+//   bool takeManual(UplinkRetryEntry &out)   remove it: fPort, length, data
+//   bool payloadPending(uint8_t fPort)       a payload on that fPort has a message waiting
+//   bool takePayload(UplinkRetryEntry &out)  take the longest waiting one: fPort, length, data
+template <uint8_t SLOTS, class Q>
+UplinkSource nextUplink(UplinkRetry<SLOTS> &retry, Q &q, uint32_t nowMs, uint32_t dutyWaitMs, UplinkRetryEntry &out)
+{
+    if (dutyWaitMs > 0)
+        return UPLINK_NONE;
+    uint8_t fPort;
+    if (q.peekManual(fPort) && retry.room(fPort) && q.takeManual(out))
+    {
+        out.source = UPLINK_MANUAL;
+        out.failures = 0;
+        return UPLINK_MANUAL;
+    }
+    while (retry.takeDue(nowMs, out))
+    {
+        if (!q.payloadPending(out.fPort))
+            return UPLINK_RETRY;
+        retry.discard(out); // a newer message of that payload is waiting
+    }
+    if (q.takePayload(out))
+    {
+        retry.supersede(out.fPort);
+        out.source = UPLINK_PAYLOAD;
+        out.failures = 0;
+        return UPLINK_PAYLOAD;
+    }
+    return UPLINK_NONE;
+}
 
 #endif // UPLINK_RETRY_H_
