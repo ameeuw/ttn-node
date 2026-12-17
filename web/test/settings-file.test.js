@@ -21,10 +21,11 @@ const section = (plan, id) => plan.sections.find((s) => s.id === id);
 test("export: marker, version, origin, sections", () => {
   const f = exported();
   assert.equal(f.format, "ttn-node-settings");
-  assert.equal(f.formatVersion, "1.0");
+  assert.equal(f.formatVersion, "1.1");
   assert.equal(f.exportedAt, "2026-12-16T10:20:30Z");
   assert.deepEqual(f.source, { firmware: "v0.1.1", env: "ttgo-lora32-v2", hostname: "node-1", mac: "AA:BB:CC:00:00:01" });
-  assert.deepEqual(Object.keys(f.sections), ["identity", "wifi", "lora", "gps", "mqtt", "payloads", "auth"]);
+  assert.deepEqual(Object.keys(f.sections), ["identity", "wifi", "lora", "gps", "mqtt", "payloads", "payloadDefaults", "auth"]);
+  assert.equal(f.sections.payloadDefaults, false);
   assert.deepEqual(f.sections.identity, { hostname: "node-1", apSsid: "conode_dev", joinEui: "0000000000000000", devEui: "70B3D57ED0000001" });
   assert.deepEqual(f.sections.wifi, { staSsid: "home", apChannel: 6 });
   assert.deepEqual(f.sections.auth, { user: "admin" });
@@ -86,7 +87,7 @@ test("parse: own export, newer minor version and unknown top-level entries", () 
   const r = sf.parseFile(sf.serialize(exported()));
   assert.equal(r.ok, true);
   assert.deepEqual(r.notes, []);
-  const newer = sf.parseFile(JSON.stringify({ ...exported(), formatVersion: "1.7", colour: "blue" }));
+  const newer = sf.parseFile(JSON.stringify({ ...exported(), formatVersion: "1.9", colour: "blue" }));
   assert.equal(newer.ok, true);
   assert.match(newer.notes[0], /newer firmware/);
   assert.match(newer.notes[1], /colour/);
@@ -296,4 +297,89 @@ test("re-enter list: stored secrets that now belong to something else", () => {
   assert.equal(list.length, 2);
   assert.match(list[0], /AppKey: the stored key belongs to the previous DevEUI/);
   assert.match(list[1], /WiFi password for 'office': the stored password belongs to 'home'/);
+});
+
+// ---- built-in payload definitions (format 1.1: sections.payloadDefaults) ----
+
+const onDefaults = (list) => ({ ...payloads(), payloads: list || payloads().payloads, defaults: true });
+const exportedFrom = (p) => sf.buildExport({ config: config(), payloads: p, system: system() });
+
+test("export: records whether the board uses the built-in definitions, and still lists them", () => {
+  const f = exportedFrom(onDefaults());
+  assert.equal(f.sections.payloadDefaults, true);
+  assert.equal(f.sections.payloads.length, 2);
+  assert.equal(exportedFrom(payloads()).sections.payloadDefaults, false);
+  assert.equal(sf.buildExport({ config: config(), payloads: undefined, system: system() }).sections.payloadDefaults, false);
+});
+
+test("plan: file on built-in definitions, board on built-in definitions: no change", () => {
+  const s = section(sf.planImport(exportedFrom(onDefaults()), device({ payloads: onDefaults() })), "payloads");
+  assert.deepEqual(s.changes, []);
+  assert.equal(s.checked, false);
+  assert.match(s.summary, /built-in definitions, as on this board: no change/);
+  // also when this firmware's built-in definitions differ from the list in the file
+  const other = section(sf.planImport(exportedFrom(onDefaults()), device({ payloads: onDefaults([payload("z", 99)]) })), "payloads");
+  assert.deepEqual(other.changes, []);
+  assert.equal(other.defaults, undefined);
+  assert.equal(other.payloads, undefined);
+});
+
+test("plan: file on built-in definitions, board on an own list: back to the built-in ones", () => {
+  const plan = sf.planImport(exportedFrom(onDefaults()), device());
+  const s = section(plan, "payloads");
+  assert.equal(s.defaults, true);
+  assert.equal(s.payloads, undefined); // the list is not stored
+  assert.equal(s.checked, true);
+  assert.deepEqual(s.changes.map((c) => [c.key, c.from, c.to]), [["defaults", "own list (2)", "built-in definitions"]]);
+  assert.match(s.summary, /the built-in definitions replace the 2 on the board/);
+  assert.deepEqual(plan.notes, []); // payloadDefaults is no unknown section
+  assert.deepEqual(sf.sectionRequest(s), { path: "/api/payloads/defaults", body: undefined });
+  // the same list on both sides is still a change: the board follows its firmware again
+  const same = section(sf.planImport(exportedFrom(onDefaults()), device({ payloads: { ...payloads(), defaults: false } })), "payloads");
+  assert.equal(same.defaults, true);
+});
+
+test("plan: file with an own list, board on built-in definitions: the list is stored", () => {
+  const f = exportedFrom(payloads());
+  f.sections.payloads = [payload("a", 20), payload("c", 22)];
+  const s = section(sf.planImport(f, device({ payloads: onDefaults() })), "payloads");
+  assert.equal(s.defaults, undefined);
+  assert.equal(s.payloads.length, 2);
+  assert.equal(s.checked, true);
+  assert.match(s.summary, /2 definitions replace the built-in definitions on the board/);
+  assert.deepEqual(sf.sectionRequest(s), { path: "/api/payloads", body: { payloads: s.payloads } });
+});
+
+test("plan: file with an own list, board on an own list: as before", () => {
+  const same = section(sf.planImport(exportedFrom(payloads()), device()), "payloads");
+  assert.deepEqual(same.changes, []);
+  const f = exportedFrom(payloads());
+  f.sections.payloads.pop();
+  const s = section(sf.planImport(f, device()), "payloads");
+  assert.match(s.summary, /1 definitions replace the 2 on the board/);
+  assert.deepEqual(sf.sectionRequest(s).path, "/api/payloads");
+});
+
+test("plan: a 1.0 file (no payloadDefaults) behaves as before, a wrong flag is ignored", () => {
+  const f = exportedFrom(onDefaults());
+  f.formatVersion = "1.0";
+  delete f.sections.payloadDefaults;
+  assert.equal(sf.parseFile(JSON.stringify(f)).ok, true);
+  // same list as the built-in one: no change, the board stays on its built-in definitions
+  assert.deepEqual(section(sf.planImport(f, device({ payloads: onDefaults() })), "payloads").changes, []);
+  // board on an own, different list: the file's list is stored
+  const s = section(sf.planImport(f, device({ payloads: { ...payloads(), payloads: [payload("x", 50)] } })), "payloads");
+  assert.equal(s.defaults, undefined);
+  assert.equal(s.payloads.length, 2);
+  f.sections.payloadDefaults = "yes";
+  const w = section(sf.planImport(f, device({ payloads: { ...payloads(), payloads: [payload("x", 50)] } })), "payloads");
+  assert.deepEqual(w.ignored, ["payloadDefaults (expected a boolean)"]);
+  assert.equal(w.payloads.length, 2);
+});
+
+test("apply: the request of each kind of section", () => {
+  const d = device();
+  d.config.mqtt.prefix = "x";
+  const s = section(sf.planImport(exported(), d), "mqtt");
+  assert.deepEqual(sf.sectionRequest(s), { path: "/api/config", body: { mqtt: { prefix: "ludwig" } } });
 });

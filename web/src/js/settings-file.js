@@ -14,7 +14,7 @@
 
 const FORMAT = "ttn-node-settings";
 const FORMAT_MAJOR = 1;
-const FORMAT_MINOR = 0;
+const FORMAT_MINOR = 1; // 1.1: sections.payloadDefaults
 const MAX_FILE_BYTES = 256 * 1024; // the largest real file is ~30 KB (16 payloads with 32 fields)
 
 const EUI = "eui"; // 16 hex digits, compared without separators and case
@@ -71,6 +71,10 @@ const SECTIONS = [
       auth: { group: "mqtt", type: "boolean", label: "Require login" },
     },
   },
+  // sections.payloads is the list. sections.payloadDefaults (format 1.1) = true says that the board
+  // used the built-in definitions: an import then puts the board back on its built-in definitions
+  // (POST /api/payloads/defaults) instead of storing the list, which is in the file to be read
+  // and for firmware that only knows format 1.0. Without the flag the list is stored.
   { id: "payloads", label: "Payload definitions", list: true },
   {
     id: "auth",
@@ -99,6 +103,7 @@ const SECRET_NAME = /pass(word|phrase)?|secret|token|hash|(app|nwk|apps|nwks|fnw
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const normEui = (v) => String(v).replace(/[\s:-]/g, "").toUpperCase();
 const sectionById = (id) => SECTIONS.find((s) => s.id === id);
+const PAYLOAD_DEFAULTS = "payloadDefaults"; // sibling of sections.payloads, see SECTIONS
 
 function typeOk(type, v) {
   if (type === EUI) return typeof v === "string" && /^[0-9A-F]{16}$/.test(normEui(v));
@@ -160,7 +165,10 @@ function cleanPayload(p, unknown, where) {
 // config: GET /api/config, payloads: GET /api/payloads, system: GET /api/status/system (.system)
 function buildExport({ config, payloads, system, now = new Date() }) {
   const sections = {};
-  for (const s of SECTIONS) sections[s.id] = s.list ? (payloads?.payloads || []).map((p) => cleanPayload(p)) : sectionFromConfig(s, config);
+  for (const s of SECTIONS) {
+    sections[s.id] = s.list ? (payloads?.payloads || []).map((p) => cleanPayload(p)) : sectionFromConfig(s, config);
+    if (s.list) sections[PAYLOAD_DEFAULTS] = payloads?.defaults === true;
+  }
   const file = {
     format: FORMAT,
     formatVersion: `${FORMAT_MAJOR}.${FORMAT_MINOR}`,
@@ -222,7 +230,8 @@ function parseFile(text) {
 // device: {config (GET /api/config), payloads (GET /api/payloads), system (GET /api/status/system .system), hasGps}
 // Returns {source, sameDevice, sameEnv, warnings[], notes[], sections[]}; a section:
 //   {id, label, hint, present, checked, changes: [{key, label, from, to, note}], ignored[], notes[],
-//    body (POST /api/config) or payloads (POST /api/payloads), summary}
+//    body (POST /api/config) or payloads (POST /api/payloads) or defaults (POST /api/payloads/defaults),
+//    summary}; sectionRequest() turns one into its request
 function planImport(file, device) {
   const config = device.config || {};
   const src = isObject(file.source) ? file.source : {};
@@ -235,7 +244,7 @@ function planImport(file, device) {
   if (!sameEnv) warnings.push(`This file comes from another board type (${src.env}; this board is ${env}). Settings that do not fit this board are not selected: check the list before applying.`);
   else if (sameDevice === false) warnings.push("This file comes from another board of the same type. Its identity (hostname, access point name, DevEUI, JoinEUI) is not selected: two boards must not share a DevEUI.");
 
-  const unknownSections = Object.keys(file.sections).filter((id) => !sectionById(id));
+  const unknownSections = Object.keys(file.sections).filter((id) => !sectionById(id) && id !== PAYLOAD_DEFAULTS);
   if (unknownSections.length) notes.push(`Ignored (unknown sections): ${unknownSections.join(", ")}`);
 
   const sections = SECTIONS.map((s) => {
@@ -249,6 +258,19 @@ function planImport(file, device) {
       const next = raw.map((p, i) => cleanPayload(p, unknown, `payloads[${i}]`));
       out.ignored = unknown;
       const current = (device.payloads?.payloads || []).map((p) => cleanPayload(p));
+      const onDefaults = device.payloads?.defaults === true;
+      const flag = file.sections[PAYLOAD_DEFAULTS];
+      if (flag !== undefined && typeof flag !== "boolean") out.ignored.push(`${PAYLOAD_DEFAULTS} (expected a boolean)`);
+      if (flag === true) {
+        // The source board used the built-in definitions: so does this board afterwards. Its own
+        // built-in ones, which another firmware version may define differently than the file lists.
+        if (onDefaults) return { ...out, summary: "built-in definitions, as on this board: no change" };
+        out.defaults = true;
+        out.changes.push({ key: "defaults", label: "Definitions", from: `own list (${current.length})`, to: "built-in definitions", note: "the list stored on the board is dropped" });
+        out.summary = `the built-in definitions replace the ${current.length} on the board`;
+        out.checked = true;
+        return out;
+      }
       const byId = new Map(current.map((p) => [p.id, p]));
       const ids = new Set();
       for (const p of next) {
@@ -266,7 +288,7 @@ function planImport(file, device) {
       const max = device.payloads?.limits?.maxStoredBytes;
       if (max && bytes > max) out.notes.push(`About ${bytes} bytes to store, the board keeps at most ${max}: it will refuse this list and keep its own.`);
       if (!device.hasGps && next.some((p) => p?.source?.type === "gps")) out.notes.push("The file has payloads with a GPS source; this board has no GPS, they will not be sent.");
-      out.summary = out.changes.length ? `${next.length} definitions replace the ${current.length} on the board` : "no change";
+      out.summary = out.changes.length ? `${next.length} definitions replace the ${onDefaults ? "built-in definitions" : current.length} on the board` : "no change";
       out.checked = out.changes.length > 0;
       return out;
     }
@@ -306,6 +328,13 @@ function planImport(file, device) {
   });
 
   return { source: src, exportedAt: typeof file.exportedAt === "string" ? file.exportedAt : null, sameDevice, sameEnv, warnings, notes, sections };
+}
+
+// The request that applies one section of the plan: {path, body}
+function sectionRequest(s) {
+  if (s.defaults) return { path: "/api/payloads/defaults", body: undefined };
+  if (s.payloads) return { path: "/api/payloads", body: { payloads: s.payloads } };
+  return { path: "/api/config", body: s.body };
 }
 
 function describePayload(p) {
@@ -356,6 +385,7 @@ module.exports = {
   findSecrets,
   parseFile,
   planImport,
+  sectionRequest,
   reenterList,
   canonical,
 };

@@ -106,7 +106,8 @@ export function settingsBackup() {
           if (!imp.checked[s.id]) results[s.id] = { state: "skipped", text: "skipped (not selected)" };
           else
             try {
-              const res = s.payloads ? await post("/api/payloads", { payloads: s.payloads }) : await post("/api/config", s.body);
+              const req = sf.sectionRequest(s);
+              const res = await post(req.path, req.body);
               reboot = reboot || !!res.rebootRequired;
               results[s.id] = { state: "applied", text: res.rebootRequired ? "applied (takes effect after a reboot)" : "applied" };
             } catch (e) {

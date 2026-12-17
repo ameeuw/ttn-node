@@ -234,7 +234,7 @@ or to set up a second board like the first.
 ```json
 {
   "format": "ttn-node-settings",
-  "formatVersion": "1.0",
+  "formatVersion": "1.1",
   "exportedAt": "2026-12-16T21:30:00Z",
   "source": { "firmware": "v0.1.1", "env": "ttgo-lora32-v2", "hostname": "node-1", "mac": "AA:BB:CC:00:00:01" },
   "note": "Keys and passwords are not in this file: ...",
@@ -246,6 +246,7 @@ or to set up a second board like the first.
     "gps": { "minDistance": 0, "maxSilence": 3600 },
     "mqtt": { "prefix": "ludwig", "statusInterval": 30, "auth": false },
     "payloads": [ { "id": "gps", "fPort": 10, "enabled": true, "source": { "type": "gps", "interval": 180 }, "fields": [ ... ] } ],
+    "payloadDefaults": false,
     "auth": { "user": "admin" }
   }
 }
@@ -265,9 +266,13 @@ change on this board. Tick the sections to take over and apply them; each sectio
 to the endpoint the Settings or Payloads tab uses, so the board checks every value as usual and
 reports per section *applied*, *skipped* or *failed* with its reason. A section the board refuses
 (for example payload definitions larger than it can store) keeps its previous settings; the other
-sections are still applied. `payloads` replaces the whole list; an imported list is a stored
-list, also when it equals the built-in definitions (the board then no longer follows changed
-defaults of a later firmware; Payloads → *Reset to defaults* brings that back).
+sections are still applied. `payloads` replaces the whole list.
+
+`payloadDefaults: true` records that the board used the built-in payload definitions. The list
+is in the file all the same, to be read; an import of such a file does not store it but puts the
+board back on its built-in definitions (as Payloads → *Reset to defaults* does), so the board
+keeps following the definitions of its firmware. A board that already uses them is not changed.
+With `false`, or in a file of format 1.0, which has no such entry, the list is stored.
 
 - A file from another board type (`source.env`) or another board (`source.mac`) gets a warning,
   and `identity` is not ticked: two boards must not share a DevEUI. `gps` is not ticked on a

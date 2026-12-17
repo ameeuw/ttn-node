@@ -791,7 +791,7 @@
           <p class="hint">
             Saves the settings of this board as a file, for example before flashing with "erase device", and reads such a
             file back. In the file: board identity (hostname, access point name, DevEUI, JoinEUI), WiFi network name,
-            LoRaWAN options, GPS, MQTT, the payload definitions and the admin user name.
+            LoRaWAN options, GPS, MQTT, the payload definitions (or that the built-in ones are used) and the admin user name.
             <b>Never in the file:</b> LoRaWAN keys and session, WiFi passwords, the admin password. An import leaves those as they
             are on this board and lists what still has to be entered by hand.
           </p>
@@ -827,9 +827,9 @@
                         <input type="checkbox" x-model="imp.checked[s.id]" :disabled="!selectable(s) || !!imp.results" />
                         <b x-text="s.label"></b>
                         <span class="hint" x-text="s.summary"></span>
-                        <span class="ml-auto text-sm" x-show="imp.results?.[s.id]" x-text="imp.results?.[s.id]?.text" data-test="import-result"
-                              :class="{ applied: 'text-green-600 dark:text-green-400', failed: 'text-red-600 dark:text-red-400' }[imp.results?.[s.id]?.state] || 'text-slate-500'"></span>
                       </label>
+                      <p class="text-sm" x-show="imp.results?.[s.id]" x-text="imp.results?.[s.id]?.text" data-test="import-result"
+                         :class="{ applied: 'text-green-600 dark:text-green-400', failed: 'text-red-600 dark:text-red-400' }[imp.results?.[s.id]?.state] || 'text-slate-500'"></p>
                       <p class="hint" x-show="s.hint && s.changes.length" x-text="s.hint"></p>
                       <template x-for="n in s.notes" :key="n"><p class="text-xs text-amber-600 dark:text-amber-400" x-text="n"></p></template>
                       <table x-show="s.changes.length" class="mt-1 text-sm">
