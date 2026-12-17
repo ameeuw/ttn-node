@@ -29,6 +29,12 @@ jobs:
         run: pio test -e native
       - name: Test the feature deduction of the release scripts
         run: python -m unittest discover -s release -v
+      # Settings export/import logic of the web UI: Node's own test runner, nothing to install
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Test the settings file logic of the web UI
+        run: node --test web/test/settings-file.test.js
 
   firmware:
     name: Firmware

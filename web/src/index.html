@@ -785,6 +785,93 @@
           </form>
         </div>
 
+        <!-- Export and import (settings-backup.js). No JavaScript dialogs: everything is on the page. -->
+        <div class="card space-y-3" x-data="settingsBackup()" data-test="backup">
+          <h2>Export and import settings</h2>
+          <p class="hint">
+            Saves the settings of this board as a file, for example before flashing with "erase device", and reads such a
+            file back. In the file: board identity (hostname, access point name, DevEUI, JoinEUI), WiFi network name,
+            LoRaWAN options, GPS, MQTT, the payload definitions (or that the built-in ones are used) and the admin user name.
+            <b>Never in the file:</b> LoRaWAN keys and session, WiFi passwords, the admin password. An import leaves those as they
+            are on this board and lists what still has to be entered by hand.
+          </p>
+          <div class="flex flex-wrap items-center gap-3">
+            <button class="btn" :disabled="busy" @click="exportSettings()" data-test="export">Export settings</button>
+            <label class="btn cursor-pointer" :class="busy ? 'opacity-50' : ''">
+              Import settings…
+              <input type="file" accept=".json,application/json" class="hidden" :disabled="busy" @change="readFile($event)" data-test="import-file" />
+            </label>
+            <button class="btn-sm" @click="showText()" x-text="textOpen ? 'Hide text' : 'As text'" data-test="text-toggle"></button>
+          </div>
+          <div x-show="textOpen" class="space-y-2">
+            <p class="hint">
+              The same file as text, for windows that cannot download or choose files (the sign-in window of a phone on the
+              access point): copy it from here, or paste a saved file here and read it.
+            </p>
+            <textarea class="cell h-40 w-full font-mono text-xs" x-model="text" spellcheck="false" data-test="text"></textarea>
+            <button class="btn-sm" :disabled="busy || !text.trim()" @click="preview(text, 'pasted text')" data-test="text-read">Read this text as import</button>
+          </div>
+
+          <template x-if="imp">
+            <div class="space-y-3 border-t border-slate-300 pt-3 dark:border-slate-700" data-test="import">
+              <p><b>Import:</b> <span class="font-mono text-sm" x-text="imp.name"></span></p>
+              <p class="text-red-600 dark:text-red-400" x-show="imp.error" x-text="imp.error" data-test="import-error"></p>
+              <template x-if="imp.plan">
+                <div class="space-y-3">
+                  <p class="hint" x-text="'From: ' + sourceText()" data-test="import-source"></p>
+                  <template x-for="w in imp.plan.warnings" :key="w"><p class="text-amber-600 dark:text-amber-400" x-text="w" data-test="import-warning"></p></template>
+                  <template x-for="n in imp.notes" :key="n"><p class="hint" x-text="n" data-test="import-note"></p></template>
+                  <template x-for="s in imp.plan.sections" :key="s.id">
+                    <div class="rounded border border-slate-300 p-2 dark:border-slate-700" :data-test="'import-section-' + s.id">
+                      <label class="flex items-center gap-2" :class="selectable(s) ? '' : 'opacity-60'">
+                        <input type="checkbox" x-model="imp.checked[s.id]" :disabled="!selectable(s) || !!imp.results" />
+                        <b x-text="s.label"></b>
+                        <span class="hint" x-text="s.summary"></span>
+                      </label>
+                      <p class="text-sm" x-show="imp.results?.[s.id]" x-text="imp.results?.[s.id]?.text" data-test="import-result"
+                         :class="{ applied: 'text-green-600 dark:text-green-400', failed: 'text-red-600 dark:text-red-400' }[imp.results?.[s.id]?.state] || 'text-slate-500'"></p>
+                      <p class="hint" x-show="s.hint && s.changes.length" x-text="s.hint"></p>
+                      <template x-for="n in s.notes" :key="n"><p class="text-xs text-amber-600 dark:text-amber-400" x-text="n"></p></template>
+                      <table x-show="s.changes.length" class="mt-1 text-sm">
+                        <thead><tr><th>setting</th><th>on this board</th><th>in the file</th></tr></thead>
+                        <tbody>
+                          <template x-for="(c, i) in s.changes" :key="i">
+                            <tr>
+                              <td x-text="c.label"></td>
+                              <td class="break-all font-mono text-xs" x-text="show(c.from)"></td>
+                              <td class="break-all font-mono text-xs"><span x-text="show(c.to)"></span><span class="hint block font-sans" x-show="c.note" x-text="c.note"></span></td>
+                            </tr>
+                          </template>
+                        </tbody>
+                      </table>
+                    </div>
+                  </template>
+                  <div class="flex flex-wrap items-center gap-3" x-show="!imp.results">
+                    <button class="btn" :disabled="busy || !anySelected()" @click="apply()" data-test="import-apply">Apply selected</button>
+                    <button class="btn-sm" :disabled="busy" @click="imp = null">Cancel</button>
+                    <span class="hint" x-show="!anySelected()">Nothing selected: the file changes nothing on this board, or nothing is ticked.</span>
+                  </div>
+                  <div class="space-y-2" x-show="imp.results" data-test="import-done">
+                    <div x-show="imp.reenter.length" data-test="import-reenter">
+                      <p class="font-semibold text-amber-600 dark:text-amber-400">Still to enter by hand on this board (not in the file):</p>
+                      <ul class="list-disc space-y-1 pl-5">
+                        <template x-for="line in imp.reenter" :key="line"><li x-text="line"></li></template>
+                      </ul>
+                    </div>
+                    <p class="hint" x-show="!imp.reenter.length">Keys and passwords on this board were not touched.</p>
+                    <div class="flex flex-wrap items-center gap-3">
+                      <button class="btn btn-warn" x-show="imp.reboot" :disabled="busy" @click="reboot()" data-test="import-reboot">Reboot now</button>
+                      <span class="hint" x-show="imp.reboot">Some of the imported settings take effect after a reboot. Enter missing passwords first.</span>
+                      <button class="btn-sm" @click="imp = null">Close</button>
+                    </div>
+                  </div>
+                </div>
+              </template>
+              <button class="btn-sm" x-show="imp.error" @click="imp = null">Close</button>
+            </div>
+          </template>
+        </div>
+
         <div class="card flex items-center gap-3">
           <button class="btn btn-warn" @click="reboot()">Reboot device</button>
           <span class="hint">Interval, ADR, MQTT, GPS and authentication apply immediately; WiFi and LoRaWAN credentials after a reboot.</span>

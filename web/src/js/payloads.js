@@ -77,6 +77,7 @@ export function payloadEditor() {
       const refresh = () => this.tab === "payloads" && (this.loadStatus(), this.loadSuggestions());
       setInterval(refresh, 5000);
       this.$watch("tab", refresh);
+      window.addEventListener("payloads-changed", () => this.loadPayloads()); // settings import
     },
     async loadPayloads() {
       try {
